@@ -1,0 +1,109 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif;
+  background-color: #0D0A09;
+  color: #FFFFFF;
+}
+
+/* Cinematic Espresso & Glowing Golden Geometric Honeycomb Background */
+.golden-honeycomb-bg {
+  background-color: #0D0A09;
+  background-image: 
+    radial-gradient(circle at 18% 12%, rgba(212, 175, 55, 0.14), transparent 42%),
+    radial-gradient(circle at 82% 85%, rgba(180, 83, 9, 0.12), transparent 45%),
+    radial-gradient(circle at 50% 50%, rgba(212, 175, 55, 0.05), transparent 55%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='100' viewBox='0 0 56 100'%3E%3Cpath d='M28 66L0 50L0 16L28 0L56 16L56 50L28 66L28 100' fill='none' stroke='%23D4AF37' stroke-opacity='0.08' stroke-width='1.2'/%3E%3Cpath d='M28 0L28 34L0 50L0 84L28 100L56 84L56 50L28 34' fill='none' stroke='%23F59E0B' stroke-opacity='0.05' stroke-width='1.2'/%3E%3Ccircle cx='28' cy='0' r='1.5' fill='%23D4AF37' fill-opacity='0.18'/%3E%3Ccircle cx='0' cy='50' r='1.5' fill='%23D4AF37' fill-opacity='0.18'/%3E%3Ccircle cx='56' cy='50' r='1.5' fill='%23D4AF37' fill-opacity='0.18'/%3E%3Ccircle cx='28' cy='66' r='1.5' fill='%23D4AF37' fill-opacity='0.18'/%3E%3C/svg%3E");
+  background-attachment: fixed;
+}
+
+/* Frosted Luxury Glass Card */
+.luxury-glass {
+  background-color: rgba(26, 18, 16, 0.75);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(212, 175, 55, 0.22);
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.65), 0 0 15px rgba(212, 175, 55, 0.04);
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.luxury-glass:hover {
+  border-color: rgba(212, 175, 55, 0.50);
+  box-shadow: 0 30px 60px -12px rgba(0, 0, 0, 0.75), 0 0 25px rgba(212, 175, 55, 0.10);
+}
+
+/* Honeycomb Card Shimmer Effect */
+.honeycomb-card {
+  position: relative;
+  overflow: hidden;
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.honeycomb-card::after {
+  content: '';
+  position: absolute;
+  top: -50%;
+  left: -50%;
+  width: 200%;
+  height: 200%;
+  background: linear-gradient(
+    60deg,
+    transparent 42%,
+    rgba(212, 175, 55, 0.10) 50%,
+    transparent 58%
+  );
+  transform: rotate(25deg) translateY(-100%);
+  transition: transform 0.8s ease;
+  pointer-events: none;
+}
+
+.honeycomb-card:hover::after {
+  transform: rotate(25deg) translateY(100%);
+}
+
+/* Subtle Golden Shimmer Texture for Subsections */
+.honeycomb-subtle {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='50' viewBox='0 0 28 50'%3E%3Cpath d='M14 33L0 25L0 8L14 0L28 8L28 25L14 33L14 50' fill='none' stroke='%23D4AF37' stroke-opacity='0.07' stroke-width='0.8'/%3E%3C/svg%3E");
+}
+
+/* Radiant Gold Button Style */
+.btn-gold-gradient {
+  background: linear-gradient(135deg, #FBBF24 0%, #EAB308 50%, #D97706 100%);
+  color: #0D0A09;
+  font-weight: 800;
+  box-shadow: 0 4px 18px rgba(212, 175, 55, 0.35);
+  transition: all 0.25s ease;
+}
+
+.btn-gold-gradient:hover {
+  background: linear-gradient(135deg, #FDE047 0%, #F59E0B 50%, #B45309 100%);
+  box-shadow: 0 6px 24px rgba(212, 175, 55, 0.55);
+  transform: translateY(-1px);
+}
+
+/* Custom Luxury Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #120E0D;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(212, 175, 55, 0.28);
+  border-radius: 9999px;
+  border: 2px solid #120E0D;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 175, 55, 0.55);
+}

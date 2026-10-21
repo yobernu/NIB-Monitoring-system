@@ -1,0 +1,287 @@
+package com.nibbank.monitor.controller.dto;
+
+import com.nibbank.monitor.entity.LogEntry;
+import com.nibbank.monitor.entity.LogLevel;
+import com.nibbank.monitor.service.PiiAuditService;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+public class LogEntryDTO {
+
+    private Long id;
+    private LocalDateTime timestamp;
+    private LogLevel logLevel;
+    private String serverName;
+    private String serverIp;
+    private String serviceName;
+    private String message;
+    private String exceptionDetails;
+    private String rawLog;
+    private String transactionId;
+    private String phoneNumber; // Masked
+    private String accountNumber; // Masked
+    private String creditorAccount; // Masked
+    private String debtorName;
+    private String creditorName;
+    private String senderBank;
+    private String receiverBank;
+    private String ipsMessageId;
+    private String executionStatus;
+    private String remarks;
+    private BigDecimal amount;
+    private String currency;
+    private String channel;
+    private String responseCode;
+    private Integer hopSequence;
+    private Boolean isOnline;
+
+    public static LogEntryDTO fromEntity(LogEntry entity, boolean maskPii) {
+        if (entity == null) return null;
+        LogEntryDTO dto = new LogEntryDTO();
+        dto.setId(entity.getId());
+        dto.setTimestamp(entity.getTimestamp());
+        dto.setLogLevel(entity.getLogLevel());
+        dto.setServerName(entity.getServerName());
+        dto.setServerIp(entity.getServerIp());
+        dto.setServiceName(entity.getServiceName());
+        dto.setMessage(entity.getMessage());
+        dto.setExceptionDetails(entity.getExceptionDetails());
+        dto.setRawLog(entity.getRawLog());
+        dto.setTransactionId(entity.getTransactionId());
+        dto.setAmount(entity.getAmount());
+        dto.setCurrency(entity.getCurrency());
+        dto.setChannel(entity.getChannel());
+        dto.setResponseCode(entity.getResponseCode());
+        dto.setHopSequence(entity.getHopSequence());
+        dto.setIsOnline(entity.getIsOnline());
+        dto.setDebtorName(entity.getDebtorName());
+        dto.setCreditorName(entity.getCreditorName());
+        dto.setSenderBank(entity.getSenderBank());
+        dto.setReceiverBank(entity.getReceiverBank());
+        dto.setIpsMessageId(entity.getIpsMessageId());
+        dto.setExecutionStatus(entity.getExecutionStatus());
+        dto.setRemarks(entity.getRemarks());
+
+        if (maskPii) {
+            dto.setPhoneNumber(PiiAuditService.maskPhone(entity.getPhoneNumber()));
+            dto.setAccountNumber(PiiAuditService.maskAccount(entity.getAccountNumber()));
+            dto.setCreditorAccount(PiiAuditService.maskAccount(entity.getCreditorAccount()));
+        } else {
+            dto.setPhoneNumber(entity.getPhoneNumber());
+            dto.setAccountNumber(entity.getAccountNumber());
+            dto.setCreditorAccount(entity.getCreditorAccount());
+        }
+
+        return dto;
+    }
+
+    // Getters and Setters
+    public Long getId() {
+        return id;
+    }
+
+    public void setId(Long id) {
+        this.id = id;
+    }
+
+    public LocalDateTime getTimestamp() {
+        return timestamp;
+    }
+
+    public void setTimestamp(LocalDateTime timestamp) {
+        this.timestamp = timestamp;
+    }
+
+    public LogLevel getLogLevel() {
+        return logLevel;
+    }
+
+    public void setLogLevel(LogLevel logLevel) {
+        this.logLevel = logLevel;
+    }
+
+    public String getServerName() {
+        return serverName;
+    }
+
+    public void setServerName(String serverName) {
+        this.serverName = serverName;
+    }
+
+    public String getServerIp() {
+        return serverIp;
+    }
+
+    public void setServerIp(String serverIp) {
+        this.serverIp = serverIp;
+    }
+
+    public String getServiceName() {
+        return serviceName;
+    }
+
+    public void setServiceName(String serviceName) {
+        this.serviceName = serviceName;
+    }
+
+    public String getMessage() {
+        return message;
+    }
+
+    public void setMessage(String message) {
+        this.message = message;
+    }
+
+    public String getExceptionDetails() {
+        return exceptionDetails;
+    }
+
+    public void setExceptionDetails(String exceptionDetails) {
+        this.exceptionDetails = exceptionDetails;
+    }
+
+    public String getRawLog() {
+        return rawLog;
+    }
+
+    public void setRawLog(String rawLog) {
+        this.rawLog = rawLog;
+    }
+
+    public String getTransactionId() {
+        return transactionId;
+    }
+
+    public void setTransactionId(String transactionId) {
+        this.transactionId = transactionId;
+    }
+
+    public String getPhoneNumber() {
+        return phoneNumber;
+    }
+
+    public void setPhoneNumber(String phoneNumber) {
+        this.phoneNumber = phoneNumber;
+    }
+
+    public String getAccountNumber() {
+        return accountNumber;
+    }
+
+    public void setAccountNumber(String accountNumber) {
+        this.accountNumber = accountNumber;
+    }
+
+    public BigDecimal getAmount() {
+        return amount;
+    }
+
+    public void setAmount(BigDecimal amount) {
+        this.amount = amount;
+    }
+
+    public String getCurrency() {
+        return currency;
+    }
+
+    public void setCurrency(String currency) {
+        this.currency = currency;
+    }
+
+    public String getChannel() {
+        return channel;
+    }
+
+    public void setChannel(String channel) {
+        this.channel = channel;
+    }
+
+    public String getResponseCode() {
+        return responseCode;
+    }
+
+    public void setResponseCode(String responseCode) {
+        this.responseCode = responseCode;
+    }
+
+    public Integer getHopSequence() {
+        return hopSequence;
+    }
+
+    public void setHopSequence(Integer hopSequence) {
+        this.hopSequence = hopSequence;
+    }
+
+    public Boolean getIsOnline() {
+        return isOnline;
+    }
+
+    public void setIsOnline(Boolean online) {
+        isOnline = online;
+    }
+
+    public String getCreditorAccount() {
+        return creditorAccount;
+    }
+
+    public void setCreditorAccount(String creditorAccount) {
+        this.creditorAccount = creditorAccount;
+    }
+
+    public String getDebtorName() {
+        return debtorName;
+    }
+
+    public void setDebtorName(String debtorName) {
+        this.debtorName = debtorName;
+    }
+
+    public String getCreditorName() {
+        return creditorName;
+    }
+
+    public void setCreditorName(String creditorName) {
+        this.creditorName = creditorName;
+    }
+
+    public String getSenderBank() {
+        return senderBank;
+    }
+
+    public void setSenderBank(String senderBank) {
+        this.senderBank = senderBank;
+    }
+
+    public String getReceiverBank() {
+        return receiverBank;
+    }
+
+    public void setReceiverBank(String receiverBank) {
+        this.receiverBank = receiverBank;
+    }
+
+    public String getIpsMessageId() {
+        return ipsMessageId;
+    }
+
+    public void setIpsMessageId(String ipsMessageId) {
+        this.ipsMessageId = ipsMessageId;
+    }
+
+    public String getExecutionStatus() {
+        return executionStatus;
+    }
+
+    public void setExecutionStatus(String executionStatus) {
+        this.executionStatus = executionStatus;
+    }
+
+    public String getRemarks() {
+        return remarks;
+    }
+
+    public void setRemarks(String remarks) {
+        this.remarks = remarks;
+    }
+}

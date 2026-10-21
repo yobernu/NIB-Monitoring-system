@@ -1,0 +1,64 @@
+server:
+  port: ${SERVER_PORT:8080}
+  servlet:
+    context-path: /
+
+spring:
+  application:
+    name: nib-monitor
+
+  # Multipart Upload Settings (at least 50MB)
+  servlet:
+    multipart:
+      enabled: true
+      max-file-size: 50MB
+      max-request-size: 50MB
+
+  # MySQL Datasource Configuration pointing strictly to niB_mOnitor
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://localhost:3306/niB_mOnitor?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true}
+    username: ${SPRING_DATASOURCE_USERNAME:root}
+    password: ${SPRING_DATASOURCE_PASSWORD:root}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      pool-name: NibBankHikariPool
+      maximum-pool-size: 15
+      minimum-idle: 3
+      idle-timeout: 300000
+      connection-timeout: 20000
+
+  # JPA & Hibernate Settings (MySQL Dialect exclusively)
+  jpa:
+    open-in-view: false
+    database-platform: org.hibernate.dialect.MySQLDialect
+    hibernate:
+      ddl-auto: update
+    properties:
+      hibernate:
+        format_sql: true
+
+# Nib Bank System Specific Settings
+nib:
+  bootstrap:
+    seed-sample-logs: ${NIB_BOOTSTRAP_SEED_SAMPLE_LOGS:false}
+  security:
+    jwt:
+      secret: 404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970
+      expiration-ms: 86400000 # 24 hours
+    aes:
+      # 256-bit Hex Key for AES-256-GCM Encryption at rest
+      master-key: 6e69622d62616e6b2d7365637572652d6b65792d323032362d61657332353621
+  log:
+    ingestion:
+      directory: ./data/logs
+      polling-interval-ms: 5000
+    watcher:
+      directory: ${NIB_LOG_WATCHER_DIR:./logs/incoming}
+      interval-ms: 3000
+  alerts:
+    email:
+      enabled: false
+      from: alerts@nibbank.et
+      to: operations@nibbank.et
+      smtp-host: smtp.nibbank.et
+      smtp-port: 587
