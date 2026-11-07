@@ -1,6 +1,12 @@
 package com.nibbank.monitor.controller;
 
 import com.nibbank.monitor.controller.dto.LogEntryDTO;
+import com.nibbank.monitor.controller.dto.TransactionTraceDTO;
+import com.nibbank.monitor.exception.ApiException;
+import com.nibbank.monitor.util.PageRequests;
+import org.springframework.security.access.prepost.PreAuthorize;
+import java.util.Locale;
+import java.util.Set;
 import com.nibbank.monitor.entity.LogEntry;
 import com.nibbank.monitor.entity.TransactionTrace;
 import com.nibbank.monitor.repository.LogEntryRepository;
@@ -19,17 +25,25 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+/** FR-2.3 Transactions ledger. All responses are PII-masked DTOs. */
 @RestController
 @RequestMapping("/api/transactions")
+@PreAuthorize("hasAuthority('LOGS_VIEW')")
 public class TransactionController {
+
+    private static final Set<String> SORTABLE = Set.of("startTime", "endTime", "status", "totalLatencyMs", "amount", "transactionId", "id");
 
     private final TransactionTraceRepository traceRepository;
     private final TransactionHopRepository hopRepository;
     private final LogEntryRepository logEntryRepository;
 
+    private final com.nibbank.monitor.service.TelemetryTrendService trendService;
+
     public TransactionController(TransactionTraceRepository traceRepository,
                                  TransactionHopRepository hopRepository,
-                                 LogEntryRepository logEntryRepository) {
+                                 LogEntryRepository logEntryRepository,
+                                 com.nibbank.monitor.service.TelemetryTrendService trendService) {
+        this.trendService = trendService;
         this.traceRepository = traceRepository;
         this.hopRepository = hopRepository;
         this.logEntryRepository = logEntryRepository;
@@ -44,8 +58,10 @@ public class TransactionController {
             @RequestParam(defaultValue = "startTime") String sortBy,
             @RequestParam(defaultValue = "desc") String direction) {
 
-        Sort sort = "asc".equalsIgnoreCase(direction) ? Sort.by(sortBy).ascending() : Sort.by(sortBy).descending();
-        Pageable pageable = PageRequest.of(page, size, sort);
+        Pageable pageable = PageRequests.of(page, size, sortBy, direction, SORTABLE);
+        if (search != null && search.length() > 200) {
+            throw ApiException.badRequest("Search text must be at most 200 characters");
+        }
 
         Specification<TransactionTrace> spec = Specification.where(null);
 
@@ -54,24 +70,24 @@ public class TransactionController {
         }
 
         if (search != null && !search.isBlank()) {
-            String pattern = "%" + search.trim().toLowerCase() + "%";
+            String pattern = "%" + LogController.escapeLike(search.trim().toLowerCase(Locale.ROOT)) + "%";
             spec = spec.and((root, query, cb) -> cb.or(
-                cb.like(cb.lower(root.get("transactionId")), pattern),
-                cb.like(cb.lower(root.get("sourceAccount")), pattern),
-                cb.like(cb.lower(root.get("destinationAccount")), pattern),
-                cb.like(cb.lower(root.get("debtorName")), pattern),
-                cb.like(cb.lower(root.get("creditorName")), pattern),
-                cb.like(cb.lower(root.get("senderBank")), pattern),
-                cb.like(cb.lower(root.get("receiverBank")), pattern),
-                cb.like(cb.lower(root.get("remarks")), pattern),
-                cb.like(cb.lower(root.get("ipsMessageId")), pattern)
+                cb.like(cb.lower(root.get("transactionId")), pattern, '\\'),
+                cb.like(cb.lower(root.get("sourceAccount")), pattern, '\\'),
+                cb.like(cb.lower(root.get("destinationAccount")), pattern, '\\'),
+                cb.like(cb.lower(root.get("debtorName")), pattern, '\\'),
+                cb.like(cb.lower(root.get("creditorName")), pattern, '\\'),
+                cb.like(cb.lower(root.get("senderBank")), pattern, '\\'),
+                cb.like(cb.lower(root.get("receiverBank")), pattern, '\\'),
+                cb.like(cb.lower(root.get("remarks")), pattern, '\\'),
+                cb.like(cb.lower(root.get("ipsMessageId")), pattern, '\\')
             ));
         }
 
         Page<TransactionTrace> paged = traceRepository.findAll(spec, pageable);
 
         Map<String, Object> res = new HashMap<>();
-        res.put("transactions", paged.getContent());
+        res.put("transactions", paged.getContent().stream().map(TransactionTraceDTO::from).toList());
         res.put("currentPage", paged.getNumber());
         res.put("totalItems", paged.getTotalElements());
         res.put("totalPages", paged.getTotalPages());
@@ -80,10 +96,10 @@ public class TransactionController {
     }
 
     @GetMapping("/{txId}")
-    public ResponseEntity<TransactionTrace> getTransactionByTxId(@PathVariable String txId) {
+    public ResponseEntity<TransactionTraceDTO> getTransactionByTxId(@PathVariable String txId) {
         return traceRepository.findByTransactionId(txId)
-            .map(ResponseEntity::ok)
-            .orElse(ResponseEntity.notFound().build());
+            .map(t -> ResponseEntity.ok(TransactionTraceDTO.from(t)))
+            .orElseThrow(() -> ApiException.notFound("Transaction not found"));
     }
 
     @GetMapping("/{txId}/logs")
@@ -94,6 +110,13 @@ public class TransactionController {
             .map(e -> LogEntryDTO.fromEntity(e, true))
             .toList();
         return ResponseEntity.ok(dtoList);
+    }
+
+    /** Dashboard trend: transaction outcomes and average latency per hour (24h) or day (7d / 30d). */
+    @GetMapping("/stats/timeseries")
+    public ResponseEntity<com.nibbank.monitor.service.TelemetryTrendService.Series<com.nibbank.monitor.service.TelemetryTrendService.TxPoint>> getTransactionTimeseries(
+            @RequestParam(defaultValue = "24h") String range) {
+        return ResponseEntity.ok(trendService.transactionOutcomes(com.nibbank.monitor.service.TelemetryTrendService.Range.parse(range)));
     }
 
     @GetMapping("/stats")

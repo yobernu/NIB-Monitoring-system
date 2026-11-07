@@ -95,20 +95,23 @@ public class TransactionCorrelationService {
         TransactionHop hop;
         boolean isFailure = logEntry.getLogLevel() == LogLevel.ERROR || logEntry.getLogLevel() == LogLevel.CRITICAL;
 
+        LocalDateTime ts = logEntry.getTimestamp();
         if (hopExists) {
             hop = trace.getHops().stream().filter(h ->
                 h.getServerName().equalsIgnoreCase(logEntry.getServerName()) &&
                 h.getServiceName().equalsIgnoreCase(logEntry.getServiceName())
             ).findFirst().get();
 
-            hop.setResponseTimestamp(logEntry.getTimestamp());
+            // A hop spans from its first to its last log line (lines may arrive out of order)
+            if (hop.getRequestTimestamp() == null || ts.isBefore(hop.getRequestTimestamp())) {
+                hop.setRequestTimestamp(ts);
+            }
+            if (hop.getResponseTimestamp() == null || ts.isAfter(hop.getResponseTimestamp())) {
+                hop.setResponseTimestamp(ts);
+            }
             if (isFailure) {
                 hop.setStatus("FAILED");
                 hop.setErrorMessage(extractError(logEntry));
-            }
-            if (hop.getRequestTimestamp() != null && hop.getResponseTimestamp() != null) {
-                long hopMs = Math.max(1, Duration.between(hop.getRequestTimestamp(), hop.getResponseTimestamp()).toMillis());
-                hop.setLatencyMs(hopMs);
             }
         } else {
             hop = new TransactionHop();
@@ -117,9 +120,8 @@ public class TransactionCorrelationService {
             hop.setHopOrder(hopOrder);
             hop.setServerName(logEntry.getServerName());
             hop.setServiceName(logEntry.getServiceName());
-            hop.setRequestTimestamp(logEntry.getTimestamp());
-            hop.setResponseTimestamp(logEntry.getTimestamp().plusNanos(45_000_000));
-            hop.setLatencyMs(45L);
+            hop.setRequestTimestamp(ts);
+            hop.setResponseTimestamp(ts);
             hop.setLogEntryId(logEntry.getId());
             hop.setStatus(isFailure ? "FAILED" : "SUCCESS");
 
@@ -130,7 +132,7 @@ public class TransactionCorrelationService {
             trace.addHop(hop);
         }
 
-        // Update Trace status and overall timing
+        // Update Trace status
         if (isFailure || "RJCT".equalsIgnoreCase(logEntry.getExecutionStatus())) {
             trace.setStatus("FAILED");
             trace.setFailureReason(extractError(logEntry));
@@ -140,13 +142,44 @@ public class TransactionCorrelationService {
             trace.setStatus("SUCCESS");
         }
 
-        trace.setEndTime(logEntry.getTimestamp());
-        if (trace.getStartTime() != null && trace.getEndTime() != null) {
-            long totalMs = Math.max(15, Duration.between(trace.getStartTime(), trace.getEndTime()).toMillis());
-            trace.setTotalLatencyMs(totalMs);
-        }
-
+        recomputeTimings(trace);
         return traceRepository.saveAndFlush(trace);
+    }
+
+    /**
+     * Derives all latencies from the observed log timestamps (no defaults, no floors):
+     * <ul>
+     *   <li>hops are taken in chronological order of their first log line;</li>
+     *   <li>first hop: its own processing time (last line - first line);</li>
+     *   <li>every later hop: time since the previous hop started (hand-off latency);</li>
+     *   <li>trace: first line of the first hop to the last line of any hop.</li>
+     * </ul>
+     */
+    static void recomputeTimings(TransactionTrace trace) {
+        java.util.List<TransactionHop> ordered = trace.getHops().stream()
+            .filter(h -> h.getRequestTimestamp() != null)
+            .sorted(java.util.Comparator.comparing(TransactionHop::getRequestTimestamp))
+            .toList();
+        if (ordered.isEmpty()) {
+            return;
+        }
+        LocalDateTime start = ordered.get(0).getRequestTimestamp();
+        LocalDateTime end = start;
+        TransactionHop previous = null;
+        for (TransactionHop hop : ordered) {
+            LocalDateTime last = hop.getResponseTimestamp() != null ? hop.getResponseTimestamp() : hop.getRequestTimestamp();
+            if (last.isAfter(end)) {
+                end = last;
+            }
+            long latency = previous == null
+                ? Duration.between(hop.getRequestTimestamp(), last).toMillis()
+                : Duration.between(previous.getRequestTimestamp(), hop.getRequestTimestamp()).toMillis();
+            hop.setLatencyMs(Math.max(0, latency));
+            previous = hop;
+        }
+        trace.setStartTime(start);
+        trace.setEndTime(end);
+        trace.setTotalLatencyMs(Duration.between(start, end).toMillis());
     }
 
     private int determineHopOrder(String serverName, int currentHopCount) {

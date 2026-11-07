@@ -26,6 +26,20 @@ public class LogIngestionService {
 
     private static final Logger log = LoggerFactory.getLogger(LogIngestionService.class);
 
+    /**
+     * Structural SQL detection (upper-cased input):
+     * SELECT followed by a column list token (quoted/bracketed/qualified identifier, *, TOP/DISTINCT, aggregate),
+     * INSERT INTO table (cols|VALUES|SELECT), UPDATE table SET, DELETE FROM table.
+     */
+    static final java.util.regex.Pattern SQL_STATEMENT = java.util.regex.Pattern.compile(
+        "\\bSELECT\\s*(?:TOP\\s*\\(?\\d+\\)?\\s*|DISTINCT\\s+)?(?:[\"\\[*`]|[A-Z_][A-Z0-9_]*\\.[A-Z_\"\\[`*]|(?:COUNT|SUM|MAX|MIN|AVG|CAST|COALESCE)\\s*\\()"
+        + "|\\bINSERT\\s+INTO\\s+[\"\\[`]?[A-Z0-9_.]+[\"\\]`]?\\s*(?:\\(|VALUES\\b|SELECT\\b)"
+        + "|\\bUPDATE\\s+[\"\\[`]?[A-Z0-9_.]+[\"\\]`]?(?:\\s+AS\\s+[\"\\[`]?\\w+[\"\\]`]?)?\\s+SET\\b"
+        + "|\\bDELETE\\s+FROM\\s+[\"\\[`]?[A-Z0-9_.]+[\"\\]`]?(?:\\s+WHERE\\b|\\s*;|\\s*$)");
+
+    /** Control characters other than TAB; stripped to keep stored log text printable and log-injection safe. */
+    private static final java.util.regex.Pattern CONTROL_CHARS = java.util.regex.Pattern.compile("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]");
+
     private final LogParserRegistry parserRegistry;
     private final LogEntryRepository logEntryRepository;
     private final ServerNodeRepository serverNodeRepository;
@@ -54,22 +68,16 @@ public class LogIngestionService {
 
         String upperLine = logLine.toUpperCase(java.util.Locale.ROOT);
 
-        // 1. Mandatory patterns (case-insensitive substring checks)
+        // 1. ORM / data-access chatter and complete SQL statements.
+        //    SQL is matched structurally (e.g. "UPDATE <table> SET", "SELECT <col-list> ... FROM") so that business
+        //    messages merely containing words like "update" or "select" are NOT discarded.
         if (upperLine.contains("MICROSOFT.ENTITYFRAMEWORKCORE") ||
             upperLine.contains("EXECUTED DBCOMMAND") ||
             upperLine.contains("EXECUTING DBCOMMAND") ||
-            upperLine.contains("SELECT ") ||
-            upperLine.contains("SELECT\"") ||
-            upperLine.contains("SELECT[") ||
-            upperLine.contains("SELECT*") ||
-            upperLine.contains("SELECT\t") ||
-            upperLine.contains("INSERT INTO") ||
-            upperLine.contains("UPDATE ") ||
-            upperLine.contains("UPDATE\"") ||
-            upperLine.contains("DELETE FROM") ||
             upperLine.contains("COMMANDTYPE") ||
             upperLine.contains("CONNECTION OPENED") ||
-            upperLine.contains("CONNECTION CLOSED")) {
+            upperLine.contains("CONNECTION CLOSED") ||
+            SQL_STATEMENT.matcher(upperLine).find()) {
             return true;
         }
 
@@ -196,7 +204,17 @@ public class LogIngestionService {
         return false;
     }
 
-    public LogEntry ingestLogLine(String logLine, String serverFormat, String serverNameFallback, boolean isOnline) {
+    /** Removes a UTF-8 byte-order mark and non-printable control characters from a raw line. */
+    static String sanitizeLine(String line) {
+        if (line == null) {
+            return null;
+        }
+        String cleaned = line.startsWith("\uFEFF") ? line.substring(1) : line;
+        return CONTROL_CHARS.matcher(cleaned).replaceAll("");
+    }
+
+    public LogEntry ingestLogLine(String rawLine, String serverFormat, String serverNameFallback, boolean isOnline) {
+        String logLine = sanitizeLine(rawLine);
         if (logLine == null || logLine.isBlank()) {
             return null;
         }
@@ -213,7 +231,7 @@ public class LogIngestionService {
     private LogEntry doIngestLogLine(String logLine, String serverFormat, String serverNameFallback, boolean isOnline) {
         ParsedLogResult parsed = parserRegistry.parseLogLine(logLine, serverFormat, serverNameFallback);
         if (parsed == null) {
-            log.warn("Failed to parse log line: {}", logLine);
+            log.debug("Unparseable log line skipped: {}", com.nibbank.monitor.util.LogSanitizer.clean(logLine));
             return null;
         }
 
@@ -295,6 +313,8 @@ public class LogIngestionService {
         if (logEntry.getExceptionDetails() != null) {
             desc += "\nException: " + logEntry.getExceptionDetails();
         }
+        // Alerts are e-mailed and shown to every operator: never persist customer PII in them
+        desc = com.nibbank.monitor.util.PiiMasker.maskText(desc);
 
         AlertEvent alert = new AlertEvent(title, desc, severity, logEntry.getServerName(),
             logEntry.getServiceName(), logEntry.getTransactionId(), logEntry.getId());
@@ -383,7 +403,7 @@ public class LogIngestionService {
                     } catch (Exception ex) {
                         errorCount++;
                         log.warn("Skipping problematic line during upload of '{}': {} - Reason: {}", 
-                            file.getOriginalFilename(), line, ex.getMessage());
+                            com.nibbank.monitor.util.LogSanitizer.clean(file.getOriginalFilename()), com.nibbank.monitor.util.LogSanitizer.clean(line), ex.getMessage());
                     }
                 }
             }
@@ -393,7 +413,7 @@ public class LogIngestionService {
         }
 
         log.info("Successfully ingested multipart log file '{}' for server '{}': {} entries saved ({} skipped).",
-            file.getOriginalFilename(), targetServerName, count, errorCount);
+            com.nibbank.monitor.util.LogSanitizer.clean(file.getOriginalFilename()), targetServerName, count, errorCount);
         return count;
     }
 }
