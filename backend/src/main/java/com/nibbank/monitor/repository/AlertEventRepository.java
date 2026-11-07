@@ -17,4 +17,6 @@ public interface AlertEventRepository extends JpaRepository<AlertEvent, Long>, J
     List<AlertEvent> findByAcknowledgedFalseOrderByCreatedAtDesc();
     long countBySeverity(AlertSeverity severity);
     long countByAcknowledgedFalse();
+    boolean existsByRuleKeyAndAcknowledgedFalse(String ruleKey);
+    boolean existsByRuleKeyAndCreatedAtAfter(String ruleKey, java.time.LocalDateTime since);
 }

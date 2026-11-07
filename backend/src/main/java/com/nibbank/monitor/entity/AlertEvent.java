@@ -7,7 +7,8 @@ import java.time.LocalDateTime;
 @Table(name = "alerts", indexes = {
     @Index(name = "idx_alert_severity", columnList = "severity"),
     @Index(name = "idx_alert_created_at", columnList = "created_at"),
-    @Index(name = "idx_alert_server", columnList = "server_name")
+    @Index(name = "idx_alert_server", columnList = "server_name"),
+    @Index(name = "idx_alert_rule_key", columnList = "rule_key")
 })
 public class AlertEvent {
 
@@ -54,6 +55,14 @@ public class AlertEvent {
 
     @Column(name = "dispatch_error", length = 255)
     private String dispatchError;
+
+    /** Set for alerts raised by the rules engine (e.g. "BURST:nib-wso2-esb01"); used for de-duplication. */
+    @Column(name = "rule_key", length = 150)
+    private String ruleKey;
+
+    /** Incident this alert was escalated to (an alert can be escalated only once). */
+    @Column(name = "incident_id")
+    private Long incidentId;
 
     public AlertEvent() {
     }
@@ -189,5 +198,21 @@ public class AlertEvent {
 
     public void setDispatchError(String dispatchError) {
         this.dispatchError = dispatchError;
+    }
+
+    public String getRuleKey() {
+        return ruleKey;
+    }
+
+    public void setRuleKey(String ruleKey) {
+        this.ruleKey = ruleKey;
+    }
+
+    public Long getIncidentId() {
+        return incidentId;
+    }
+
+    public void setIncidentId(Long incidentId) {
+        this.incidentId = incidentId;
     }
 }

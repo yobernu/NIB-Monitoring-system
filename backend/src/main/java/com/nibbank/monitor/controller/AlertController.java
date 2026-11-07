@@ -1,6 +1,10 @@
 package com.nibbank.monitor.controller;
 
+import com.nibbank.monitor.controller.dto.AlertDTO;
 import com.nibbank.monitor.entity.AlertEvent;
+import com.nibbank.monitor.util.PageRequests;
+import org.springframework.security.access.prepost.PreAuthorize;
+import java.util.Set;
 import com.nibbank.monitor.service.AlertingService;
 import com.nibbank.monitor.entity.AlertSeverity;
 import org.springframework.data.domain.Page;
@@ -15,9 +19,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+/** FR-6 alert triage — operators and administrators (ALERTS_MANAGE). */
 @RestController
 @RequestMapping("/api/alerts")
+@PreAuthorize("hasAuthority('ALERTS_MANAGE')")
 public class AlertController {
+
+    private static final Set<String> SORTABLE = Set.of("createdAt", "severity", "serverName", "acknowledged", "id");
 
     private final AlertingService alertingService;
 
@@ -35,13 +43,15 @@ public class AlertController {
             @RequestParam(defaultValue = "createdAt") String sortBy,
             @RequestParam(defaultValue = "desc") String direction) {
 
-        Sort sort = "asc".equalsIgnoreCase(direction) ? Sort.by(sortBy).ascending() : Sort.by(sortBy).descending();
-        Pageable pageable = PageRequest.of(page, size, sort);
+        Pageable pageable = PageRequests.of(page, size, sortBy, direction, SORTABLE);
+        if (search != null && search.length() > 200) {
+            throw com.nibbank.monitor.exception.ApiException.badRequest("Search text must be at most 200 characters");
+        }
 
         Page<AlertEvent> pagedResult = alertingService.getPagedAlerts(severity, acknowledged, search, pageable);
 
         Map<String, Object> res = new HashMap<>();
-        res.put("alerts", pagedResult.getContent());
+        res.put("alerts", pagedResult.getContent().stream().map(AlertDTO::from).toList());
         res.put("currentPage", pagedResult.getNumber());
         res.put("totalItems", pagedResult.getTotalElements());
         res.put("totalPages", pagedResult.getTotalPages());
@@ -51,22 +61,21 @@ public class AlertController {
     }
 
     @GetMapping("/active")
-    public ResponseEntity<List<AlertEvent>> getActiveAlerts() {
-        return ResponseEntity.ok(alertingService.getUnacknowledgedAlerts());
+    public ResponseEntity<List<AlertDTO>> getActiveAlerts() {
+        return ResponseEntity.ok(alertingService.getUnacknowledgedAlerts().stream().map(AlertDTO::from).toList());
     }
 
     @PostMapping("/{id}/acknowledge")
-    public ResponseEntity<AlertEvent> acknowledgeAlert(@PathVariable Long id, Authentication authentication) {
-        String username = authentication != null ? authentication.getName() : "OPERATOR";
-        return ResponseEntity.ok(alertingService.acknowledgeAlert(id, username));
+    public ResponseEntity<AlertDTO> acknowledgeAlert(@PathVariable Long id, Authentication authentication) {
+        return ResponseEntity.ok(AlertDTO.from(alertingService.acknowledgeAlert(id, authentication.getName())));
     }
 
     @PostMapping("/{id}/dispatch-email")
     public ResponseEntity<Map<String, Object>> dispatchEmail(@PathVariable Long id) {
-        boolean sent = alertingService.dispatchEmailNotification(id);
+        AlertingService.DispatchResult result = alertingService.dispatchEmailNotification(id);
         Map<String, Object> res = new HashMap<>();
-        res.put("dispatched", sent);
-        res.put("message", sent ? "Email alert successfully dispatched to operations gateway" : "Failed to dispatch email");
+        res.put("dispatched", result.dispatched());
+        res.put("message", result.message());
         return ResponseEntity.ok(res);
     }
 }

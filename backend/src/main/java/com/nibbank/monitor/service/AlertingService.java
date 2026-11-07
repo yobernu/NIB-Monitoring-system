@@ -6,7 +6,6 @@ import com.nibbank.monitor.repository.AlertEventRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -80,7 +79,7 @@ public class AlertingService {
     @Transactional
     public AlertEvent acknowledgeAlert(Long alertId, String username) {
         AlertEvent alert = alertEventRepository.findById(alertId)
-            .orElseThrow(() -> new IllegalArgumentException("Alert not found: " + alertId));
+            .orElseThrow(() -> com.nibbank.monitor.exception.ApiException.notFound("Alert not found"));
 
         alert.setAcknowledged(true);
         alert.setAcknowledgedBy(username != null ? username : "OPERATOR");
@@ -88,42 +87,89 @@ public class AlertingService {
         return alertEventRepository.save(alert);
     }
 
-    @Transactional
-    public boolean dispatchEmailNotification(Long alertId) {
-        AlertEvent alert = alertEventRepository.findById(alertId)
-            .orElseThrow(() -> new IllegalArgumentException("Alert not found: " + alertId));
+    /** Outcome of an e-mail dispatch attempt; never reports success that did not happen. */
+    public record DispatchResult(boolean dispatched, String message) {
+    }
 
-        if (!emailEnabled || mailSender.isEmpty()) {
-            log.info("[MOCK EMAIL GATEWAY] Critical Incident dispatched to {} | Subject: {} | Body: {}",
-                toEmail, alert.getTitle(), alert.getDescription());
-            alert.setEmailDispatched(true);
-            alertEventRepository.save(alert);
-            return true;
+    public boolean isEmailEnabled() {
+        return emailEnabled && mailSender.isPresent();
+    }
+
+    /**
+     * Sends the alert to the operations mailbox as an HTML + plain-text e-mail.
+     * All dynamic values are HTML-escaped and PII-masked; the subject is stripped of control characters
+     * (header injection). When e-mail is disabled nothing is marked as sent.
+     */
+    @Transactional
+    public DispatchResult dispatchEmailNotification(Long alertId) {
+        AlertEvent alert = alertEventRepository.findById(alertId)
+            .orElseThrow(() -> com.nibbank.monitor.exception.ApiException.notFound("Alert not found"));
+
+        if (!isEmailEnabled()) {
+            log.info("E-mail dispatch requested for alert {} but e-mail notifications are disabled", alertId);
+            return new DispatchResult(false, "Email notifications are disabled on this deployment");
         }
 
         try {
-            SimpleMailMessage message = new SimpleMailMessage();
-            message.setFrom(fromEmail);
-            message.setTo(toEmail);
-            message.setSubject("[NIB BANK NOC ALERT - " + alert.getSeverity() + "] " + alert.getTitle());
-            message.setText("Server: " + alert.getServerName() +
-                            "\nService: " + alert.getServiceName() +
-                            "\nTransaction ID: " + alert.getTransactionId() +
-                            "\nTimestamp: " + alert.getCreatedAt() +
-                            "\n\nDetails:\n" + alert.getDescription());
-
+            jakarta.mail.internet.MimeMessage message = mailSender.get().createMimeMessage();
+            org.springframework.mail.javamail.MimeMessageHelper helper =
+                new org.springframework.mail.javamail.MimeMessageHelper(message, true, "UTF-8");
+            helper.setFrom(fromEmail);
+            helper.setTo(toEmail);
+            helper.setSubject(subjectFor(alert));
+            helper.setText(plainBody(alert), htmlBody(alert));
             mailSender.get().send(message);
+
             alert.setEmailDispatched(true);
             alert.setDispatchError(null);
             alertEventRepository.save(alert);
-            log.info("Email alert successfully dispatched to {}", toEmail);
-            return true;
+            log.info("Alert {} e-mailed to {}", alertId, toEmail);
+            return new DispatchResult(true, "Alert e-mailed to " + toEmail);
         } catch (Exception e) {
-            log.error("Failed to dispatch email alert to {}", toEmail, e);
+            log.error("Failed to e-mail alert {} to {}: {}", alertId, toEmail, e.getClass().getSimpleName());
             alert.setEmailDispatched(false);
-            alert.setDispatchError(e.getMessage());
+            String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            alert.setDispatchError(reason.length() > 250 ? reason.substring(0, 250) : reason);
             alertEventRepository.save(alert);
-            return false;
+            return new DispatchResult(false, "Email could not be delivered. The failure has been recorded on the alert.");
         }
+    }
+
+    static String subjectFor(AlertEvent alert) {
+        String raw = "[NIB NOC " + alert.getSeverity() + "] " + com.nibbank.monitor.util.PiiMasker.maskText(alert.getTitle());
+        String clean = raw.replaceAll("[\\r\\n\\t\\u0000-\\u001F\\u007F]", " ");
+        return clean.length() > 200 ? clean.substring(0, 200) : clean;
+    }
+
+    private static String value(Object v) {
+        return v == null ? "-" : com.nibbank.monitor.util.PiiMasker.maskText(String.valueOf(v));
+    }
+
+    static String plainBody(AlertEvent a) {
+        return "Severity: " + a.getSeverity()
+            + "\nServer: " + value(a.getServerName())
+            + "\nService: " + value(a.getServiceName())
+            + "\nTransaction ID: " + value(a.getTransactionId())
+            + "\nRaised at: " + value(a.getCreatedAt())
+            + "\n\nDetails:\n" + value(a.getDescription())
+            + "\n\n-- NiB Monitor (customer data masked). Do not reply to this message.";
+    }
+
+    static String htmlBody(AlertEvent a) {
+        java.util.function.Function<Object, String> esc = v -> org.springframework.web.util.HtmlUtils.htmlEscape(value(v));
+        String row = "<tr><td style=\"padding:4px 12px 4px 0;color:#6B6560\">%s</td><td style=\"padding:4px 0;color:#1C1917\">%s</td></tr>";
+        return "<div style=\"font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#1C1917\">"
+            + "<div style=\"border-left:4px solid #6B3410;padding:8px 12px;background:#FAF4EE\">"
+            + "<strong>" + esc.apply(a.getTitle()) + "</strong></div>"
+            + "<table style=\"margin-top:12px;border-collapse:collapse\">"
+            + String.format(row, "Severity", esc.apply(a.getSeverity()))
+            + String.format(row, "Server", esc.apply(a.getServerName()))
+            + String.format(row, "Service", esc.apply(a.getServiceName()))
+            + String.format(row, "Transaction ID", esc.apply(a.getTransactionId()))
+            + String.format(row, "Raised at", esc.apply(a.getCreatedAt()))
+            + "</table>"
+            + "<p style=\"white-space:pre-wrap;margin-top:12px\">" + esc.apply(a.getDescription()) + "</p>"
+            + "<p style=\"color:#6B6560;font-size:12px\">NiB Monitor &middot; customer data masked &middot; do not reply</p>"
+            + "</div>";
     }
 }

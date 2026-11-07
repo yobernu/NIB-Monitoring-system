@@ -7,7 +7,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
 @Repository
-public interface IncidentRepository extends JpaRepository<Incident, Long> {
+public interface IncidentRepository extends JpaRepository<Incident, Long>, org.springframework.data.jpa.repository.JpaSpecificationExecutor<Incident> {
     Page<Incident> findAllByOrderByCreatedAtDesc(Pageable pageable);
     Page<Incident> findByStatusOrderByCreatedAtDesc(String status, Pageable pageable);
     Page<Incident> findByServerNameOrderByCreatedAtDesc(String serverName, Pageable pageable);
