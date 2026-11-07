@@ -1,9 +1,33 @@
 import React, { useState } from 'react';
-import { Lock, User, Key, Eye, EyeOff, ShieldCheck, ArrowRight, Shield } from 'lucide-react';
-import BeeLogo from './BeeLogo';
-import { authApi } from '../api/client';
+import { AlertTriangle, ArrowRight, Eye, EyeOff, Info, Lock, LogOut, ShieldCheck, User, ScanEye } from 'lucide-react';
+import logo from '../assets/nib-official-logo.jpg';
+import NibMark from './brand/NibMark';
+import { Button, Card, Field, IconButton, Input } from './ui';
+import { authApi, getErrorMessage } from '../api/client';
+import { saveSession } from '../auth/session';
 
-export default function LoginPage({ onLoginSuccess }) {
+/** Maps a failed login to a safe, non-enumerating message. */
+function loginErrorMessage(err) {
+  const status = err?.response?.status;
+  if (status === 429) {
+    return getErrorMessage(err, 'Too many failed login attempts. Try again later.');
+  }
+  if (status === 401 || status === 403) {
+    return getErrorMessage(err, 'Invalid username or password');
+  }
+  if (!err?.response) {
+    return 'Unable to reach the authentication service. Please try again.';
+  }
+  return getErrorMessage(err, 'Sign-in failed. Please try again.');
+}
+
+const SECURITY_POINTS = [
+  { icon: ShieldCheck, text: 'Role-based access control on every action' },
+  { icon: ScanEye, text: 'Customer PII masked by default; every unmask is audited' },
+  { icon: LogOut, text: 'Sessions are revoked on logout and password change' },
+];
+
+export default function LoginPage({ onLoginSuccess, notice = null }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -12,6 +36,7 @@ export default function LoginPage({ onLoginSuccess }) {
 
   const handleLogin = async (e) => {
     e.preventDefault();
+    if (loading) return;
     if (!username.trim() || !password) {
       setError('Please provide both username and password.');
       return;
@@ -21,214 +46,140 @@ export default function LoginPage({ onLoginSuccess }) {
     setLoading(true);
     try {
       const res = await authApi.login(username.trim(), password);
-      const data = res.data;
-      if (data.token) {
-        localStorage.setItem('nib_token', data.token);
-      }
-      localStorage.setItem('nib_user', JSON.stringify(data));
+      const profile = saveSession(res.data);
+      setPassword('');
       if (onLoginSuccess) {
-        onLoginSuccess(data);
+        onLoginSuccess(profile);
       }
     } catch (err) {
-      const msg = err.response?.data?.message || err.response?.data?.error || 'Invalid credentials or user disabled.';
-      setError(msg);
+      setPassword('');
+      setError(loginErrorMessage(err));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleQuickFill = (u, p) => {
-    setUsername(u);
-    setPassword(p);
-  };
-
   return (
-    <div className="min-h-screen golden-honeycomb-bg flex flex-col justify-between relative overflow-hidden font-sans text-stone-100">
-      
-      {/* Ambient Glowing Golden Honeycomb Nodes in the Background */}
-      <div className="absolute top-12 left-10 pointer-events-none opacity-20 md:opacity-35 z-0">
-        <BeeLogo className="w-20 h-20 md:w-28 md:h-28" animated={true} />
-      </div>
+    <div className="min-h-screen bg-canvas text-fg lg:grid lg:grid-cols-2">
+      {/* Brand panel (desktop) */}
+      <aside className="relative hidden lg:flex flex-col justify-between overflow-hidden bg-primary text-primary-fg p-12 xl:p-16">
+        <div aria-hidden="true" className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-accent/20" />
+        <div aria-hidden="true" className="pointer-events-none absolute -left-16 bottom-10 h-56 w-56 rounded-full bg-accent/10" />
 
-      <div className="absolute bottom-16 right-12 pointer-events-none opacity-15 md:opacity-25 z-0">
-        <BeeLogo className="w-16 h-16 md:w-20 md:h-20" animated={false} />
-      </div>
-
-      {/* Top Header Bar */}
-      <header className="bg-[#1A1210]/85 backdrop-blur-xl border-b border-[#D4AF37]/25 py-3.5 px-6 shadow-2xl relative z-10">
-        <div className="max-w-7xl mx-auto flex items-center justify-between">
-          <div className="flex items-center space-x-3">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#78350F] via-[#451A03] to-[#1C0D02] border-2 border-[#D4AF37]/60 flex items-center justify-center shadow-lg">
-              <span className="font-black text-[#FDE047] text-xs tracking-tight">NIB</span>
-            </div>
-            <div>
-              <span className="font-black text-sm text-white tracking-wider">NIB BANK (S.C.)</span>
-              <span className="text-[10px] ml-2 px-2 py-0.5 rounded-full bg-[#D4AF37]/15 text-[#FDE047] border border-[#D4AF37]/40 font-bold uppercase tracking-wider">
-                SECURITY PORTAL
-              </span>
-            </div>
-          </div>
-          <div className="flex items-center space-x-2 text-xs text-[#A89F9E]">
-            <ShieldCheck className="w-4 h-4 text-[#D4AF37]" />
-            <span className="hidden sm:inline">256-Bit TLS Encrypted Session</span>
+        <div className="relative">
+          <div className="inline-flex rounded-2xl bg-white p-3 shadow-pop">
+            <img src={logo} alt="Nib International Bank" className="h-20 w-auto" />
           </div>
         </div>
-      </header>
 
-      {/* Main Login Card Area */}
-      <main className="flex-1 flex items-center justify-center p-4 sm:p-6 relative z-10">
+        <div className="relative max-w-md">
+          <p className="text-sm font-medium uppercase tracking-wider text-accent">Nib International Bank</p>
+          <h2 className="mt-2 text-4xl font-semibold tracking-tight text-white">NOC Monitor</h2>
+          <p className="mt-3 text-base text-white/80">
+            Log monitoring and multi-hop transaction tracing for the bank&apos;s core banking and payment network.
+          </p>
+          <ul className="mt-8 space-y-4">
+            {SECURITY_POINTS.map(({ icon: Icon, text }) => (
+              <li key={text} className="flex items-start gap-3 text-sm text-white/90">
+                <span className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/10 text-accent">
+                  <Icon className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <span className="pt-1">{text}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <p className="relative text-xs text-white/60">© Nib International Bank S.C. · Authorized personnel only</p>
+      </aside>
+
+      {/* Sign-in form */}
+      <main className="flex min-h-screen items-center justify-center px-4 py-10 sm:px-6">
         <div className="w-full max-w-md">
-
-          {/* Frosted Luxury Glass Card */}
-          <div className="rounded-3xl luxury-glass p-7 sm:p-10 relative overflow-hidden honeycomb-card">
-            
-            {/* Top Honeycomb Radiant Gold Accent Line */}
-            <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-transparent via-[#FDE047] to-transparent shadow-[0_0_12px_rgba(212,175,55,0.8)]" />
-
-            {/* Brand Header */}
-            <div className="text-center mb-7">
-              <div className="inline-flex items-center justify-center mb-3">
-                <div className="relative">
-                  <BeeLogo className="w-14 h-14" animated={true} />
-                </div>
-              </div>
-
-              {/* Pure White Heading */}
-              <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-                Nib Bank Monitor
-              </h1>
-              <p className="text-xs text-[#A89F9E] mt-1.5 font-medium">
-                Enterprise NOC & Core Banking Telemetry Console
-              </p>
+          <div className="mb-6 flex items-center gap-3 lg:hidden">
+            <NibMark className="h-10 w-10" />
+            <div className="leading-tight">
+              <p className="font-semibold text-fg">Nib Bank</p>
+              <p className="text-sm text-muted">NOC Monitor</p>
             </div>
+          </div>
 
-            {/* Error Banner */}
+          <Card padded={false} className="p-6 sm:p-8">
+            <NibMark className="hidden lg:block h-10 w-10 mb-5" />
+            <h1 className="text-2xl font-semibold tracking-tight text-fg">Sign in</h1>
+            <p className="mt-1 text-sm text-muted">Use your Nib Bank staff credentials to access the monitoring console.</p>
+
+            {notice && !error && (
+              <div role="status" className="mt-5 flex items-start gap-2.5 rounded-xl border border-info/25 bg-info-soft px-3.5 py-3 text-sm text-info">
+                <Info className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
+                <span>{notice}</span>
+              </div>
+            )}
+
             {error && (
-              <div className="mb-5 p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-medium flex items-start space-x-2 animate-fadeIn shadow-[0_0_15px_rgba(244,63,94,0.2)]">
-                <span className="font-bold text-rose-400">Error:</span>
+              <div role="alert" className="mt-5 flex items-start gap-2.5 rounded-xl border border-danger/25 bg-danger-soft px-3.5 py-3 text-sm text-danger">
+                <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
                 <span>{error}</span>
               </div>
             )}
 
-            {/* Credentials Form */}
-            <form onSubmit={handleLogin} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-stone-300 uppercase tracking-wider mb-1.5">
-                  Staff Username
-                </label>
+            <form onSubmit={handleLogin} className="mt-6 space-y-4">
+              <Field label="Staff username" htmlFor="login-username">
                 <div className="relative">
-                  <User className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#A89F9E]" />
-                  <input
+                  <User className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-subtle" aria-hidden="true" />
+                  <Input
+                    id="login-username"
                     type="text"
                     required
+                    maxLength={50}
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder="Enter staff username"
                     autoComplete="username"
-                    className="w-full bg-[#120E0D]/90 border border-[#D4AF37]/30 rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-white font-medium placeholder-[#A89F9E]/50 focus:outline-none focus:border-[#FDE047] focus:ring-2 focus:ring-[#D4AF37]/25 transition-all"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    className="h-11 pl-10"
                   />
                 </div>
-              </div>
+              </Field>
 
-              <div>
-                <label className="block text-xs font-bold text-stone-300 uppercase tracking-wider mb-1.5">
-                  Secure Password
-                </label>
+              <Field label="Password" htmlFor="login-password">
                 <div className="relative">
-                  <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#A89F9E]" />
-                  <input
+                  <Lock className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-subtle" aria-hidden="true" />
+                  <Input
+                    id="login-password"
                     type={showPassword ? 'text' : 'password'}
                     required
+                    maxLength={128}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Enter password"
                     autoComplete="current-password"
-                    className="w-full bg-[#120E0D]/90 border border-[#D4AF37]/30 rounded-xl pl-10 pr-10 py-2.5 text-xs text-white font-medium placeholder-[#A89F9E]/50 focus:outline-none focus:border-[#FDE047] focus:ring-2 focus:ring-[#D4AF37]/25 transition-all"
+                    className="h-11 pl-10 pr-12"
                   />
-                  <button
-                    type="button"
+                  <IconButton
+                    icon={showPassword ? EyeOff : Eye}
+                    label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showPassword}
+                    size="sm"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#A89F9E] hover:text-white focus:outline-none"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2"
+                  />
                 </div>
-              </div>
+              </Field>
 
-              {/* Radiant Metallic Gold Button */}
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full mt-3 py-3 px-6 rounded-full btn-gold-gradient text-xs uppercase tracking-wider shadow-lg flex items-center justify-center space-x-2 disabled:opacity-50 cursor-pointer"
-              >
-                {loading ? (
-                  <div className="flex items-center space-x-2">
-                    <div className="w-4 h-4 border-2 border-[#0D0A09] border-t-transparent rounded-full animate-spin"></div>
-                    <span>Authenticating...</span>
-                  </div>
-                ) : (
-                  <>
-                    <span>Sign In to Telemetry Console</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </>
-                )}
-              </button>
+              <Button type="submit" size="lg" loading={loading} iconRight={ArrowRight} className="w-full mt-2">
+                {loading ? 'Authenticating...' : 'Sign in to telemetry console'}
+              </Button>
             </form>
 
-            {/* Quick Demo Access Pills */}
-            <div className="mt-6 pt-4 border-t border-[#D4AF37]/20">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-[#A89F9E] block mb-2 text-center">
-                Demo Quick Access
-              </span>
-              <div className="grid grid-cols-2 gap-2 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => handleQuickFill('tiruwork', 'NibAdmin2026!')}
-                  className="px-2 py-1.5 rounded-lg bg-[#120E0D]/70 border border-[#D4AF37]/20 hover:border-[#D4AF37]/60 text-left transition-all text-[#FDE047]"
-                >
-                  <span className="font-bold block text-white">tiruwork</span>
-                  <span className="text-[10px] text-[#A89F9E]">Admin</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleQuickFill('emeliya', 'NibOperator2026!')}
-                  className="px-2 py-1.5 rounded-lg bg-[#120E0D]/70 border border-[#D4AF37]/20 hover:border-[#D4AF37]/60 text-left transition-all text-[#FDE047]"
-                >
-                  <span className="font-bold block text-white">emeliya</span>
-                  <span className="text-[10px] text-[#A89F9E]">Operator</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Bottom Security Note */}
-            <div className="mt-6 pt-4 border-t border-[#D4AF37]/15 text-center">
-              <div className="inline-flex items-center space-x-1.5 text-[11px] text-[#A89F9E]">
-                <Shield className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Protected by Nib Bank Dynamic RBAC & 256-Bit TLS</span>
-              </div>
-              <p className="text-[10px] text-[#A89F9E]/70 mt-1">
-                Authorized Personnel Only • All Ingress Sessions Audited
-              </p>
-            </div>
-
-          </div>
-
+            <p className="mt-6 flex items-start gap-2 border-t border-line pt-4 text-xs text-muted">
+              <ShieldCheck className="w-4 h-4 shrink-0 text-success" aria-hidden="true" />
+              <span>Authorized personnel only. Sign-ins and access to customer data are monitored and audited.</span>
+            </p>
+          </Card>
         </div>
       </main>
-
-      {/* Footer */}
-      <footer className="bg-[#1A1210]/90 backdrop-blur-xl border-t border-[#D4AF37]/25 py-3.5 text-center text-xs text-[#A89F9E] relative z-10 shadow-2xl">
-        <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
-          <div className="flex items-center space-x-2">
-            <span className="font-black text-[#FDE047]">NIB BANK (S.C.)</span>
-            <span className="text-[#A89F9E]">• Information Technology & Cyber Security</span>
-          </div>
-          <span className="text-[11px] text-[#A89F9E]/80">
-            Strict Corporate Security Compliance Enforced
-          </span>
-        </div>
-      </footer>
-
     </div>
   );
 }

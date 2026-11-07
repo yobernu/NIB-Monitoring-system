@@ -1,86 +1,161 @@
 import axios from 'axios';
+import { getToken, clearSession } from '../auth/session';
+
+/** Window events used to notify the app shell about authentication state changes. */
+export const SESSION_EXPIRED_EVENT = 'nib:session-expired';
+export const PASSWORD_CHANGE_REQUIRED_EVENT = 'nib:password-change-required';
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+const UPLOAD_TIMEOUT_MS = 5 * 60_000;
 
 const api = axios.create({
   baseURL: '/api',
+  timeout: DEFAULT_TIMEOUT_MS,
   headers: {
     'Content-Type': 'application/json',
   },
 });
 
+/** Encodes a single path segment so ids can never alter the request path (e.g. "../users"). */
+const seg = (value) => encodeURIComponent(String(value));
+
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('nib_token');
-  if (token) {
+  const token = getToken();
+  if (token && !config.headers.Authorization) {
     config.headers.Authorization = `Bearer ${token}`;
   }
-  // When sending FormData, delete Content-Type to let Axios & browser set boundary automatically
+  // Let the browser set the multipart boundary for FormData bodies
   if (config.data instanceof FormData) {
     delete config.headers['Content-Type'];
   }
   return config;
-}, (error) => {
-  return Promise.reject(error);
 });
+
+// Endpoints whose 401 means "bad credentials" (or a logout race) rather than an expired session
+const AUTH_ENDPOINTS_WITHOUT_SESSION = ['/auth/login', '/auth/logout'];
+
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status;
+    const url = error?.config?.url || '';
+    const isCredentialEndpoint = AUTH_ENDPOINTS_WITHOUT_SESSION.some((p) => url.startsWith(p));
+
+    if (status === 401 && !isCredentialEndpoint) {
+      clearSession();
+      window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT));
+    } else if (status === 403 && error?.response?.data?.code === 'PASSWORD_CHANGE_REQUIRED') {
+      window.dispatchEvent(new CustomEvent(PASSWORD_CHANGE_REQUIRED_EVENT));
+    }
+    return Promise.reject(error);
+  }
+);
+
+/**
+ * Extracts a human-readable message from an API error using the backend's
+ * standard error body `{ code, error, message }`.
+ */
+export function getErrorMessage(error, fallback = 'Unexpected error. Please try again.') {
+  const data = error?.response?.data;
+  if (data && typeof data === 'object') {
+    if (typeof data.message === 'string' && data.message.trim()) return data.message;
+    if (typeof data.error === 'string' && data.error.trim()) return data.error;
+  }
+  if (!error?.response && error?.message) {
+    return 'Unable to reach the server. Check your connection and try again.';
+  }
+  return fallback;
+}
 
 export const authApi = {
   login: (username, password) => api.post('/auth/login', { username, password }),
   getMe: () => api.get('/auth/me'),
+  changePassword: (currentPassword, newPassword) => api.put('/auth/password', { currentPassword, newPassword }),
+  /** Revokes all tokens of the user. The token is passed explicitly because storage is cleared right after. */
+  logout: (token) => api.post('/auth/logout', null, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined),
 };
 
 export const logsApi = {
   getLogs: (params) => api.get('/logs', { params }),
   getStats: () => api.get('/logs/stats'),
-  unmask: (id, justification) => api.post(`/logs/${id}/unmask`, { justification }),
+  /** Bucketed log volume by level. range: '24h' | '7d' | '30d' */
+  getTimeseries: (range = '24h') => api.get('/logs/stats/timeseries', { params: { range } }),
+  unmask: (id, justification) => api.post(`/logs/${seg(id)}/unmask`, { justification }),
   simulateLiveLog: () => api.post('/logs/simulate'),
+  /** Server-side masked CSV export (LOGS_EXPORT). Same filter params as getLogs; resolves to a Blob. */
+  exportCsv: (params) => api.get('/logs/export', { params, responseType: 'blob', timeout: UPLOAD_TIMEOUT_MS }),
   uploadLogFile: (file, serverName) => {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('serverName', serverName);
-    // Send FormData directly without forcing Content-Type header
-    return api.post('/logs/upload', formData);
+    return api.post('/logs/upload', formData, { timeout: UPLOAD_TIMEOUT_MS });
   },
 };
 
 export const serversApi = {
   getServers: () => api.get('/servers'),
-  getServer: (name) => api.get(`/servers/${name}`),
-  updateStatus: (name, status) => api.post(`/servers/${name}/status`, { status }),
+  getServer: (name) => api.get(`/servers/${seg(name)}`),
+  updateStatus: (name, status) => api.post(`/servers/${seg(name)}/status`, { status }),
+  /** ROLE_ADMIN: register / edit / remove a monitored node. */
+  createServer: (data) => api.post('/servers', data),
+  updateServer: (name, data) => api.put(`/servers/${seg(name)}`, data),
+  deleteServer: (name) => api.delete(`/servers/${seg(name)}`),
+  /** SERVERS_MANAGE: push CPU / memory / disk utilisation (0-100). */
+  updateMetrics: (name, metrics) => api.put(`/servers/${seg(name)}/metrics`, metrics),
 };
 
 export const transactionsApi = {
   getTransactions: (params) => api.get('/transactions', { params }),
-  getTrace: (txId) => api.get(`/transactions/${txId}`),
-  getCorrelatedLogs: (txId) => api.get(`/transactions/${txId}/logs`),
+  getTrace: (txId) => api.get(`/transactions/${seg(txId)}`),
+  getCorrelatedLogs: (txId) => api.get(`/transactions/${seg(txId)}/logs`),
   getStats: () => api.get('/transactions/stats'),
+  /** Bucketed transaction outcomes and latency. range: '24h' | '7d' | '30d' */
+  getTimeseries: (range = '24h') => api.get('/transactions/stats/timeseries', { params: { range } }),
 };
 
 export const alertsApi = {
-  getAlerts: () => api.get('/alerts'),
-  acknowledge: (id) => api.post(`/alerts/${id}/acknowledge`),
-  dispatchEmail: (id) => api.post(`/alerts/${id}/dispatch-email`),
+  getAlerts: (params) => api.get('/alerts', { params }),
+  acknowledge: (id) => api.post(`/alerts/${seg(id)}/acknowledge`),
+  dispatchEmail: (id) => api.post(`/alerts/${seg(id)}/dispatch-email`),
 };
 
 export const usersApi = {
   getUsers: () => api.get('/users'),
-  getUser: (id) => api.get(`/users/${id}`),
+  getUser: (id) => api.get(`/users/${seg(id)}`),
   createUser: (userData) => api.post('/users', userData),
-  toggleStatus: (id, enabled) => api.put(`/users/${id}/status`, enabled !== undefined ? { enabled } : {}),
-  updateRoles: (id, roles) => api.put(`/users/${id}/roles`, { roles }),
+  toggleStatus: (id, enabled) => api.put(`/users/${seg(id)}/status`, enabled !== undefined ? { enabled } : {}),
+  updateRoles: (id, roles) => api.put(`/users/${seg(id)}/roles`, { roles }),
+  resetPassword: (id, newPassword) => api.put(`/users/${seg(id)}/password`, { newPassword }),
+  /** Edit profile fields: { fullName, email, department } */
+  updateUser: (id, data) => api.put(`/users/${seg(id)}`, data),
+  /** Soft delete (deactivates and hides the account; the username is never reused). */
+  deleteUser: (id) => api.delete(`/users/${seg(id)}`),
 };
 
 export const rolesApi = {
   getRoles: () => api.get('/roles'),
   getPermissions: () => api.get('/roles/permissions'),
   createRole: (roleData) => api.post('/roles', roleData),
+  /** { description?, permissions: [names] } */
+  updateRole: (id, data) => api.put(`/roles/${seg(id)}`, data),
+  deleteRole: (id) => api.delete(`/roles/${seg(id)}`),
 };
 
 export const incidentsApi = {
   getIncidents: (params) => api.get('/incidents', { params }),
-  getIncident: (id) => api.get(`/incidents/${id}`),
+  getIncident: (id) => api.get(`/incidents/${seg(id)}`),
   getSummary: () => api.get('/incidents/summary'),
   createIncident: (data) => api.post('/incidents', data),
-  updateStatus: (id, status) => api.put(`/incidents/${id}/status`, { status }),
-  assignIncident: (id, assignedTo) => api.put(`/incidents/${id}/assign`, { assignedTo }),
-  appendNote: (id, note) => api.post(`/incidents/${id}/notes`, { note }),
+  updateStatus: (id, status) => api.put(`/incidents/${seg(id)}/status`, { status }),
+  assignIncident: (id, assignedTo) => api.put(`/incidents/${seg(id)}/assign`, { assignedTo }),
+  appendNote: (id, note) => api.post(`/incidents/${seg(id)}/notes`, { note }),
+  /** Users who may own incidents: [{ username, fullName }] */
+  getAssignees: () => api.get('/incidents/assignees'),
+};
+
+export const auditApi = {
+  /** PII access ledger. params: { operator, recordId, from: 'YYYY-MM-DD', to: 'YYYY-MM-DD', page, size } */
+  getPiiAudit: (params) => api.get('/audit/pii', { params }),
 };
 
 export const chatApi = {

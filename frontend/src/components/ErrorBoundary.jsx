@@ -1,6 +1,12 @@
 import React from 'react';
-import { AlertOctagon, RefreshCw, LogIn } from 'lucide-react';
+import { AlertOctagon, LogOut, RefreshCw } from 'lucide-react';
+import { clearSession } from '../auth/session';
+import { Button, Card } from './ui';
 
+/**
+ * Last-resort UI for unexpected render errors. Reloading keeps the session; signing out
+ * is an explicit choice (clears the stored session) — never automatic.
+ */
 export default class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
@@ -15,58 +21,50 @@ export default class ErrorBoundary extends React.Component {
     console.error('Unhandled React Error in Component Tree:', error, errorInfo);
   }
 
-  handleReset = () => {
-    localStorage.removeItem('nib_token');
-    localStorage.removeItem('nib_user');
+  handleReload = () => {
+    window.location.reload();
+  };
+
+  handleSignOut = () => {
+    clearSession();
     window.location.reload();
   };
 
   render() {
-    if (this.state.hasError) {
-      return (
-        <div className="min-h-screen golden-honeycomb-bg text-stone-100 flex items-center justify-center p-6 font-sans">
-          <div className="max-w-lg w-full luxury-glass border border-[#D4AF37]/35 rounded-3xl p-8 shadow-2xl text-center honeycomb-card">
-            
-            <div className="w-16 h-16 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center mx-auto mb-4 text-rose-400 shadow-[0_0_15px_rgba(244,63,94,0.3)]">
-              <AlertOctagon className="w-8 h-8" />
-            </div>
-
-            <h1 className="text-xl font-black text-white mb-2">
-              Nib Bank Operations Console
-            </h1>
-            <p className="text-xs text-[#A89F9E] mb-6 leading-relaxed">
-              The telemetry interface encountered an unexpected client runtime exception. Your session data and operational logs remain completely safe in the backend.
-            </p>
-
-            {this.state.error && (
-              <div className="bg-[#0D0A09] border border-rose-500/30 p-3.5 rounded-xl text-left font-mono text-[11px] text-rose-300 mb-6 overflow-x-auto max-h-36">
-                {this.state.error.message || String(this.state.error)}
-              </div>
-            )}
-
-            <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-              <button
-                onClick={() => window.location.reload()}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-full btn-gold-gradient text-xs font-black flex items-center justify-center space-x-1.5 transition-all shadow-md cursor-pointer"
-              >
-                <RefreshCw className="w-4 h-4 text-[#0D0A09]" />
-                <span>Reload Interface</span>
-              </button>
-
-              <button
-                onClick={this.handleReset}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-full bg-[#120E0D] hover:bg-[#1A1210] text-stone-200 font-bold text-xs flex items-center justify-center space-x-1.5 border border-[#D4AF37]/30 transition-all cursor-pointer"
-              >
-                <LogIn className="w-4 h-4 text-[#FDE047]" />
-                <span>Reset & Re-login</span>
-              </button>
-            </div>
-
-          </div>
-        </div>
-      );
+    if (!this.state.hasError) {
+      return this.props.children;
     }
 
-    return this.props.children;
+    const message = this.state.error?.message || String(this.state.error || 'Unknown error');
+    return (
+      <div className="min-h-screen bg-canvas text-fg flex items-center justify-center p-4 sm:p-6">
+        <Card role="alert" className="w-full max-w-lg text-center p-8">
+          <span className="mx-auto mb-4 inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-danger-soft text-danger">
+            <AlertOctagon className="w-7 h-7" aria-hidden="true" />
+          </span>
+          <h1 className="text-xl font-semibold text-fg">Something went wrong</h1>
+          <p className="mt-2 text-sm text-muted">
+            The monitoring console hit an unexpected error in your browser. Your session and all operational data on the
+            server are safe. Reload the page to continue.
+          </p>
+
+          <details className="mt-5 text-left">
+            <summary className="cursor-pointer text-sm font-medium text-muted hover:text-fg">Technical details</summary>
+            <pre className="mt-2 max-h-36 overflow-auto scroll-thin rounded-xl border border-line bg-surface-2 p-3 font-mono text-xs text-danger whitespace-pre-wrap break-words">
+              {message}
+            </pre>
+          </details>
+
+          <div className="mt-6 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-center gap-2">
+            <Button variant="secondary" icon={LogOut} onClick={this.handleSignOut}>
+              Sign out
+            </Button>
+            <Button icon={RefreshCw} onClick={this.handleReload}>
+              Reload
+            </Button>
+          </div>
+        </Card>
+      </div>
+    );
   }
 }
