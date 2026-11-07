@@ -47,6 +47,19 @@ public class ServerNode {
     @Column(name = "error_log_count")
     private Long errorLogCount = 0L;
 
+    /** Latest utilisation pushed by the node's metrics agent (0-100, null until the first push). */
+    @Column(name = "cpu_percent")
+    private Double cpuPercent;
+
+    @Column(name = "memory_percent")
+    private Double memoryPercent;
+
+    @Column(name = "disk_percent")
+    private Double diskPercent;
+
+    @Column(name = "metrics_updated_at")
+    private LocalDateTime metricsUpdatedAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
@@ -189,4 +202,13 @@ public class ServerNode {
     public LocalDateTime getUpdatedAt() {
         return updatedAt;
     }
+
+    public Double getCpuPercent() { return cpuPercent; }
+    public void setCpuPercent(Double cpuPercent) { this.cpuPercent = cpuPercent; }
+    public Double getMemoryPercent() { return memoryPercent; }
+    public void setMemoryPercent(Double memoryPercent) { this.memoryPercent = memoryPercent; }
+    public Double getDiskPercent() { return diskPercent; }
+    public void setDiskPercent(Double diskPercent) { this.diskPercent = diskPercent; }
+    public LocalDateTime getMetricsUpdatedAt() { return metricsUpdatedAt; }
+    public void setMetricsUpdatedAt(LocalDateTime metricsUpdatedAt) { this.metricsUpdatedAt = metricsUpdatedAt; }
 }
