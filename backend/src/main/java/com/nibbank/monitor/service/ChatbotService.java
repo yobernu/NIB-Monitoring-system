@@ -21,11 +21,14 @@ public class ChatbotService {
     private final TransactionTraceRepository traceRepository;
     private final ServerNodeRepository serverNodeRepository;
     private final AlertEventRepository alertEventRepository;
+    private final com.nibbank.monitor.repository.IncidentRepository incidentRepository;
 
     public ChatbotService(LogEntryRepository logEntryRepository,
                           TransactionTraceRepository traceRepository,
                           ServerNodeRepository serverNodeRepository,
-                          AlertEventRepository alertEventRepository) {
+                          AlertEventRepository alertEventRepository,
+                          com.nibbank.monitor.repository.IncidentRepository incidentRepository) {
+        this.incidentRepository = incidentRepository;
         this.logEntryRepository = logEntryRepository;
         this.traceRepository = traceRepository;
         this.serverNodeRepository = serverNodeRepository;
@@ -41,6 +44,16 @@ public class ChatbotService {
         }
 
         String lower = query.toLowerCase().trim();
+
+        // 0. Response / status / reason code explanation ("explain code 51", "what is RJCT", "ISO 91")
+        boolean asksForCode = lower.contains("code") || lower.contains("explain") || lower.contains("what is")
+            || lower.contains("meaning") || lower.contains("iso") || lower.contains("reason");
+        if (asksForCode || query.trim().length() <= 6) {
+            java.util.Optional<ResponseCodeDictionary.CodeInfo> code = ResponseCodeDictionary.findInText(query);
+            if (code.isPresent()) {
+                return handleCodeExplanation(code.get());
+            }
+        }
 
         // 1. Transaction Tracing Intent
         Matcher txMatcher = TX_PATTERN.matcher(query.toUpperCase());
@@ -61,8 +74,13 @@ public class ChatbotService {
             return handleErrorsQuery(lower);
         }
 
-        // 4. Alert Inquiries
-        if (lower.contains("alert") || lower.contains("incident") || lower.contains("alarm")) {
+        // 4a. Incident Inquiries
+        if (lower.contains("incident")) {
+            return handleIncidentsQuery();
+        }
+
+        // 4b. Alert Inquiries
+        if (lower.contains("alert") || lower.contains("alarm")) {
             return handleAlertsQuery(lower);
         }
 
@@ -117,7 +135,7 @@ public class ChatbotService {
 
         res.put("reply", sb.toString());
         res.put("type", "TRANSACTION_TRACE");
-        res.put("data", trace);
+        res.put("data", com.nibbank.monitor.controller.dto.TransactionTraceDTO.from(trace));
         return res;
     }
 
@@ -171,7 +189,7 @@ public class ChatbotService {
 
         res.put("reply", sb.toString());
         res.put("type", "ERROR_LOGS");
-        res.put("data", errorLogs);
+        res.put("data", errorLogs.stream().map(l -> com.nibbank.monitor.controller.dto.LogEntryDTO.fromEntity(l, true)).toList());
         return res;
     }
 
@@ -194,7 +212,7 @@ public class ChatbotService {
 
         res.put("reply", sb.toString());
         res.put("type", "ALERTS");
-        res.put("data", alerts);
+        res.put("data", alerts.stream().map(com.nibbank.monitor.controller.dto.AlertDTO::from).toList());
         return res;
     }
 
@@ -223,6 +241,45 @@ public class ChatbotService {
         return res;
     }
 
+    private Map<String, Object> handleCodeExplanation(ResponseCodeDictionary.CodeInfo info) {
+        Map<String, Object> res = new HashMap<>();
+        res.put("reply", String.format("### %s — `%s`%n**Meaning:** %s%n%n**Suggested action:** %s",
+            info.scheme(), info.code(), info.meaning(), info.action()));
+        res.put("type", "CODE_EXPLANATION");
+        Map<String, Object> data = new HashMap<>();
+        data.put("code", info.code());
+        data.put("scheme", info.scheme());
+        data.put("meaning", info.meaning());
+        data.put("action", info.action());
+        res.put("data", data);
+        return res;
+    }
+
+    private Map<String, Object> handleIncidentsQuery() {
+        Map<String, Object> res = new HashMap<>();
+        long open = incidentRepository.countByStatus("OPEN");
+        long investigating = incidentRepository.countByStatus("INVESTIGATING");
+        java.util.List<com.nibbank.monitor.entity.Incident> active = incidentRepository.findAll(
+            (root, q, cb) -> root.get("status").in("OPEN", "INVESTIGATING"),
+            org.springframework.data.domain.PageRequest.of(0, 5, org.springframework.data.domain.Sort.by(
+                org.springframework.data.domain.Sort.Direction.DESC, "updatedAt"))).getContent();
+        if (active.isEmpty()) {
+            res.put("reply", "There are no open or investigating incidents right now.");
+            res.put("type", "INCIDENTS");
+            return res;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format("### Active incidents: %d open, %d investigating%n%n", open, investigating));
+        for (com.nibbank.monitor.entity.Incident i : active) {
+            sb.append(String.format("- **#%d** [%s · %s] %s — %s, owner: %s%n", i.getId(), i.getSeverity(), i.getStatus(),
+                i.getTitle(), i.getServerName(), i.getAssignedTo() == null ? "unassigned" : i.getAssignedTo()));
+        }
+        res.put("reply", sb.toString());
+        res.put("type", "INCIDENTS");
+        res.put("data", active.stream().map(com.nibbank.monitor.controller.dto.IncidentDTO::from).toList());
+        return res;
+    }
+
     private Map<String, Object> handleHelpQuery() {
         Map<String, Object> res = new HashMap<>();
         String help = """
@@ -242,6 +299,11 @@ public class ChatbotService {
             - **Telemetry & Stats:**
               - *"Show dashboard summary"*
               - *"What is the transaction latency?"*
+            - **Incidents:**
+              - *"Show open incidents"*
+            - **Response codes (ISO 8583 / ISO 20022):**
+              - *"Explain code 51"*
+              - *"What is RJCT?"* or *"Explain reason AC04"*
             """;
         res.put("reply", help);
         res.put("type", "HELP");
