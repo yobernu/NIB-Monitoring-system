@@ -2,6 +2,7 @@ package com.nibbank.monitor.entity;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.HashSet;
 import java.util.Set;
@@ -46,6 +47,24 @@ public class User {
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
+
+    /** When true the user may only call /api/auth/* until they set a new password. */
+    @Column(name = "password_change_required")
+    private Boolean passwordChangeRequired = false;
+
+    /**
+     * Security stamp: JWTs issued before this instant are rejected
+     * (set on password change/reset, logout and account disable).
+     */
+    @Column(name = "credentials_updated_at")
+    private Instant credentialsUpdatedAt;
+
+    @Column(name = "last_login_at")
+    private LocalDateTime lastLoginAt;
+
+    /** Soft delete: the account is disabled and hidden; the username is never reused (audit attribution). */
+    @Column(name = "deleted_at")
+    private LocalDateTime deletedAt;
 
     public User() {
     }
@@ -138,5 +157,46 @@ public class User {
 
     public LocalDateTime getCreatedAt() {
         return createdAt;
+    }
+
+    public boolean isPasswordChangeRequired() {
+        return Boolean.TRUE.equals(passwordChangeRequired);
+    }
+
+    public Boolean getPasswordChangeRequired() {
+        return passwordChangeRequired;
+    }
+
+    public void setPasswordChangeRequired(Boolean passwordChangeRequired) {
+        this.passwordChangeRequired = passwordChangeRequired;
+    }
+
+    public Instant getCredentialsUpdatedAt() {
+        return credentialsUpdatedAt;
+    }
+
+    public void setCredentialsUpdatedAt(Instant credentialsUpdatedAt) {
+        this.credentialsUpdatedAt = credentialsUpdatedAt;
+    }
+
+    /** Invalidates every token issued before now (JWT iat has second precision). */
+    public void revokeIssuedTokens() {
+        this.credentialsUpdatedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+    }
+
+    public LocalDateTime getLastLoginAt() {
+        return lastLoginAt;
+    }
+
+    public void setLastLoginAt(LocalDateTime lastLoginAt) {
+        this.lastLoginAt = lastLoginAt;
+    }
+
+    public LocalDateTime getDeletedAt() {
+        return deletedAt;
+    }
+
+    public void setDeletedAt(LocalDateTime deletedAt) {
+        this.deletedAt = deletedAt;
     }
 }

@@ -13,15 +13,24 @@ import org.springframework.web.bind.annotation.*;
 import java.util.*;
 import java.util.stream.Collectors;
 
+/** Dynamic RBAC role administration — ROLE_ADMIN only. */
 @RestController
 @RequestMapping("/api/roles")
+@org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
 public class RoleController {
+
+    /** Roles seeded by the platform; they can be edited (except ROLE_ADMIN's permissions) but never deleted. */
+    static final Set<String> BUILT_IN_ROLES = Set.of("ROLE_ADMIN", "ROLE_OPERATOR", "ROLE_AUDITOR", "ROLE_SUPPORT");
+    private static final org.slf4j.Logger securityAudit = org.slf4j.LoggerFactory.getLogger("SECURITY_AUDIT");
 
     private final RoleRepository roleRepository;
     private final PermissionRepository permissionRepository;
+    private final com.nibbank.monitor.repository.UserRepository userRepository;
 
     public RoleController(RoleRepository roleRepository,
-                          PermissionRepository permissionRepository) {
+                          PermissionRepository permissionRepository,
+                          com.nibbank.monitor.repository.UserRepository userRepository) {
+        this.userRepository = userRepository;
         this.roleRepository = roleRepository;
         this.permissionRepository = permissionRepository;
     }
@@ -38,6 +47,7 @@ public class RoleController {
             map.put("permissions", r.getPermissions() != null
                 ? r.getPermissions().stream().map(Permission::getName).collect(Collectors.toList())
                 : List.of());
+            map.put("builtIn", BUILT_IN_ROLES.contains(r.getName()));
             return map;
         }).collect(Collectors.toList());
 
@@ -52,11 +62,18 @@ public class RoleController {
     @PostMapping
     @Transactional
     public ResponseEntity<?> createRole(@Valid @RequestBody CreateRoleRequest request) {
-        String rawName = request.getName().trim().toUpperCase();
+        String rawName = request.getName().trim().toUpperCase(java.util.Locale.ROOT);
         String roleName = rawName.startsWith("ROLE_") ? rawName : "ROLE_" + rawName;
+        if (!roleName.matches("^ROLE_[A-Z0-9_]{2,45}$")) {
+            throw com.nibbank.monitor.exception.ApiException.badRequest(
+                "Role name may contain only letters, digits and '_' (2-45 characters after the ROLE_ prefix)");
+        }
+        if (request.getDescription() != null && request.getDescription().length() > 255) {
+            throw com.nibbank.monitor.exception.ApiException.badRequest("Description must be at most 255 characters");
+        }
 
         if (roleRepository.existsByName(roleName)) {
-            return ResponseEntity.badRequest().body(Map.of("error", "Role already exists: " + roleName));
+            throw com.nibbank.monitor.exception.ApiException.badRequest("Role already exists: " + roleName);
         }
 
         Role role = new Role();
@@ -76,14 +93,15 @@ public class RoleController {
                 if (pStr.isEmpty()) continue;
 
                 // Try lookup by numeric ID first
+                java.util.Optional<Permission> found;
                 try {
-                    Long pId = Long.parseLong(pStr);
-                    permissionRepository.findById(pId).ifPresent(resolvedPermissions::add);
+                    found = permissionRepository.findById(Long.parseLong(pStr));
                 } catch (NumberFormatException ignored) {
-                    // Try lookup by permission name
-                    String pName = pStr.toUpperCase();
-                    permissionRepository.findByName(pName).ifPresent(resolvedPermissions::add);
+                    found = permissionRepository.findByName(pStr.toUpperCase(java.util.Locale.ROOT));
                 }
+                resolvedPermissions.add(found.orElseThrow(() ->
+                    com.nibbank.monitor.exception.ApiException.badRequest("Unknown permission: "
+                        + com.nibbank.monitor.util.LogSanitizer.clean(pStr))));
             }
         }
 
@@ -99,5 +117,61 @@ public class RoleController {
             .collect(Collectors.toList()));
 
         return ResponseEntity.ok(response);
+    }
+
+    @PutMapping("/{id}")
+    @Transactional
+    public ResponseEntity<Map<String, Object>> updateRole(@PathVariable Long id,
+                                                          @Valid @RequestBody com.nibbank.monitor.controller.dto.AuthRequests.RoleUpdateRequest request,
+                                                          org.springframework.security.core.Authentication authentication) {
+        Role role = roleRepository.findById(id)
+            .orElseThrow(() -> com.nibbank.monitor.exception.ApiException.notFound("Role not found"));
+        Set<Permission> permissions = new HashSet<>();
+        for (String name : request.permissions()) {
+            String key = name == null ? "" : name.trim().toUpperCase(java.util.Locale.ROOT);
+            permissions.add(permissionRepository.findByName(key).orElseThrow(() ->
+                com.nibbank.monitor.exception.ApiException.badRequest("Unknown permission: " + com.nibbank.monitor.util.LogSanitizer.clean(key))));
+        }
+        Set<String> current = role.getPermissions().stream().map(Permission::getName).collect(Collectors.toSet());
+        Set<String> requested = permissions.stream().map(Permission::getName).collect(Collectors.toSet());
+        if ("ROLE_ADMIN".equals(role.getName()) && !current.equals(requested)) {
+            throw com.nibbank.monitor.exception.ApiException.badRequest("The permissions of ROLE_ADMIN cannot be changed");
+        }
+        if (request.description() != null && !request.description().isBlank()) {
+            role.setDescription(request.description().trim());
+        }
+        role.setPermissions(permissions);
+        Role saved = roleRepository.saveAndFlush(role);
+        securityAudit.info("ROLE_UPDATED by={} role={} permissions={}", authentication.getName(), saved.getName(), new TreeSet<>(requested));
+        return ResponseEntity.ok(toMap(saved));
+    }
+
+    @DeleteMapping("/{id}")
+    @Transactional
+    public ResponseEntity<Void> deleteRole(@PathVariable Long id, org.springframework.security.core.Authentication authentication) {
+        Role role = roleRepository.findById(id)
+            .orElseThrow(() -> com.nibbank.monitor.exception.ApiException.notFound("Role not found"));
+        if (BUILT_IN_ROLES.contains(role.getName())) {
+            throw com.nibbank.monitor.exception.ApiException.badRequest("Built-in role " + role.getName() + " cannot be deleted");
+        }
+        long holders = userRepository.countUsersWithRoleId(role.getId());
+        if (holders > 0) {
+            throw com.nibbank.monitor.exception.ApiException.conflict(
+                "Role " + role.getName() + " is still assigned to " + holders + " user(s); reassign them first");
+        }
+        roleRepository.delete(role);
+        securityAudit.info("ROLE_DELETED by={} role={}", authentication.getName(), role.getName());
+        return ResponseEntity.noContent().build();
+    }
+
+    private static Map<String, Object> toMap(Role r) {
+        Map<String, Object> map = new HashMap<>();
+        map.put("id", r.getId());
+        map.put("name", r.getName());
+        map.put("description", r.getDescription());
+        map.put("builtIn", BUILT_IN_ROLES.contains(r.getName()));
+        map.put("permissions", r.getPermissions() == null ? List.of()
+            : r.getPermissions().stream().map(Permission::getName).sorted().collect(Collectors.toList()));
+        return map;
     }
 }

@@ -20,6 +20,8 @@ public class UserDTO {
     private LocalDateTime createdAt;
     private List<String> roles;
     private List<String> permissions;
+    private boolean passwordChangeRequired;
+    private LocalDateTime lastLoginAt;
 
     public static UserDTO fromEntity(User user) {
         if (user == null) return null;
@@ -31,6 +33,8 @@ public class UserDTO {
         dto.setDepartment(user.getDepartment());
         dto.setEnabled(user.getEnabled());
         dto.setCreatedAt(user.getCreatedAt());
+        dto.setPasswordChangeRequired(user.isPasswordChangeRequired());
+        dto.setLastLoginAt(user.getLastLoginAt());
 
         if (user.getRoles() != null) {
             dto.setRoles(user.getRoles().stream().map(Role::getName).collect(Collectors.toList()));
@@ -124,5 +128,21 @@ public class UserDTO {
 
     public void setPermissions(List<String> permissions) {
         this.permissions = permissions;
+    }
+
+    public boolean isPasswordChangeRequired() {
+        return passwordChangeRequired;
+    }
+
+    public void setPasswordChangeRequired(boolean passwordChangeRequired) {
+        this.passwordChangeRequired = passwordChangeRequired;
+    }
+
+    public LocalDateTime getLastLoginAt() {
+        return lastLoginAt;
+    }
+
+    public void setLastLoginAt(LocalDateTime lastLoginAt) {
+        this.lastLoginAt = lastLoginAt;
     }
 }

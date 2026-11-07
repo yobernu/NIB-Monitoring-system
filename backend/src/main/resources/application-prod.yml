@@ -1,0 +1,21 @@
+# =====================================================================================
+# PRODUCTION profile (on-prem). Activate with SPRING_PROFILES_ACTIVE=prod.
+# All secrets come from the environment / a root-only EnvironmentFile (systemd).
+# =====================================================================================
+spring:
+  datasource:
+    # Example: jdbc:mysql://db-host:3306/niB_mOnitor?sslMode=REQUIRED&serverTimezone=UTC
+    url: ${SPRING_DATASOURCE_URL}
+
+nib:
+  bootstrap:
+    seed-demo-users: false
+    seed-sample-logs: false
+  features:
+    simulation-enabled: false
+
+logging:
+  level:
+    root: WARN
+    com.nibbank.monitor: INFO
+    SECURITY_AUDIT: INFO

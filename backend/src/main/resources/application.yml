@@ -1,24 +1,47 @@
+# =====================================================================================
+# NiB Monitor — base configuration (production-safe defaults, NO secrets).
+#
+# Every secret is read from the environment. The application refuses to start when a
+# required secret is missing, malformed, or equal to a public development value.
+#
+#   Required in every non-dev deployment:
+#     SPRING_DATASOURCE_URL / SPRING_DATASOURCE_USERNAME / SPRING_DATASOURCE_PASSWORD
+#     NIB_JWT_SECRET        Base64, >= 48 random bytes   (openssl rand -base64 64)
+#     NIB_AES_MASTER_KEY    64 hex chars = 256-bit key    (openssl rand -hex 32)
+#   First start on an empty database:
+#     NIB_BOOTSTRAP_ADMIN_USERNAME / NIB_BOOTSTRAP_ADMIN_PASSWORD / NIB_BOOTSTRAP_ADMIN_EMAIL
+#
+# Local development: `mvn spring-boot:run` activates the `dev` profile automatically.
+# =====================================================================================
 server:
   port: ${SERVER_PORT:8080}
   servlet:
     context-path: /
+  # Set to "native" when running behind the bank's reverse proxy so the client IP recorded in
+  # audit logs comes from X-Forwarded-For set by that (trusted, internal) proxy only.
+  forward-headers-strategy: ${NIB_FORWARD_HEADERS_STRATEGY:none}
+  error:
+    include-stacktrace: never
+    include-message: never
+    include-binding-errors: never
+    include-exception: false
+    whitelabel:
+      enabled: false
 
 spring:
   application:
     name: nib-monitor
 
-  # Multipart Upload Settings (at least 50MB)
   servlet:
     multipart:
       enabled: true
       max-file-size: 50MB
       max-request-size: 50MB
 
-  # MySQL Datasource Configuration pointing strictly to niB_mOnitor
   datasource:
-    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://localhost:3306/niB_mOnitor?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true}
-    username: ${SPRING_DATASOURCE_USERNAME:root}
-    password: ${SPRING_DATASOURCE_PASSWORD:root}
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://localhost:3306/niB_mOnitor?serverTimezone=UTC}
+    username: ${SPRING_DATASOURCE_USERNAME}
+    password: ${SPRING_DATASOURCE_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
     hikari:
       pool-name: NibBankHikariPool
@@ -27,38 +50,85 @@ spring:
       idle-timeout: 300000
       connection-timeout: 20000
 
-  # JPA & Hibernate Settings (MySQL Dialect exclusively)
+  # Outbound e-mail for alert notifications (FR-6.4). Used only when NIB_ALERT_EMAIL_ENABLED=true.
+  mail:
+    host: ${NIB_SMTP_HOST:smtp.nibbank.et}
+    port: ${NIB_SMTP_PORT:587}
+    username: ${NIB_SMTP_USERNAME:}
+    password: ${NIB_SMTP_PASSWORD:}
+    properties:
+      mail.smtp.auth: ${NIB_SMTP_AUTH:true}
+      mail.smtp.starttls.enable: true
+      mail.smtp.starttls.required: ${NIB_SMTP_STARTTLS_REQUIRED:true}
+      mail.smtp.connectiontimeout: 5000
+      mail.smtp.timeout: 10000
+      mail.smtp.writetimeout: 10000
+
   jpa:
     open-in-view: false
     database-platform: org.hibernate.dialect.MySQLDialect
     hibernate:
-      ddl-auto: update
+      # Schema migrations (Flyway) are scheduled for Phase 3; until then the schema is evolved by Hibernate.
+      ddl-auto: ${NIB_DDL_AUTO:update}
     properties:
       hibernate:
-        format_sql: true
+        format_sql: false
 
-# Nib Bank System Specific Settings
 nib:
   bootstrap:
-    seed-sample-logs: ${NIB_BOOTSTRAP_SEED_SAMPLE_LOGS:false}
+    seed-demo-users: false
+    seed-sample-logs: false
+    admin:
+      username: ${NIB_BOOTSTRAP_ADMIN_USERNAME:}
+      password: ${NIB_BOOTSTRAP_ADMIN_PASSWORD:}
+      email: ${NIB_BOOTSTRAP_ADMIN_EMAIL:}
+      full-name: ${NIB_BOOTSTRAP_ADMIN_FULL_NAME:System Administrator}
+  features:
+    # Synthetic transaction injection (FR-7.3). Keep disabled in production.
+    simulation-enabled: ${NIB_SIMULATION_ENABLED:false}
   security:
     jwt:
-      secret: 404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970
-      expiration-ms: 86400000 # 24 hours
+      secret: ${NIB_JWT_SECRET}
+      expiration-ms: ${NIB_JWT_EXPIRATION_MS:86400000} # 24 h (RAD NFR-1.2)
+      issuer: nib-monitor
     aes:
-      # 256-bit Hex Key for AES-256-GCM Encryption at rest
-      master-key: 6e69622d62616e6b2d7365637572652d6b65792d323032362d61657332353621
+      master-key: ${NIB_AES_MASTER_KEY}
+    cors:
+      # Empty = same-origin only (the SPA is served by this application).
+      allowed-origins: ${NIB_CORS_ALLOWED_ORIGINS:}
+    login:
+      max-attempts-per-user: 5
+      max-attempts-per-ip: 50
+      window-minutes: 15
+      lock-minutes: 15
   log:
     ingestion:
       directory: ./data/logs
-      polling-interval-ms: 5000
     watcher:
-      directory: ${NIB_LOG_WATCHER_DIR:./logs/incoming}
+      # Comma-separated list of incoming directories (RAD FR-1.1)
+      directories: ${NIB_LOG_WATCHER_DIRS:./data/logs/watch/incoming}
       interval-ms: 3000
+      min-file-age-ms: 2000
+  export:
+    max-rows: ${NIB_EXPORT_MAX_ROWS:10000}
   alerts:
+    rules:
+      enabled: ${NIB_ALERT_RULES_ENABLED:true}
+      interval-ms: 60000
+      initial-delay-ms: 30000
+      burst-threshold: 5          # > N ERROR/CRITICAL lines per server ...
+      window-seconds: 60          # ... within this window
+      latency-threshold-ms: 3500  # end-to-end transaction latency (RAD FR-6.1)
+      cooldown-minutes: 15        # minimum gap between alerts with the same rule key
+      silence-minutes: ${NIB_ALERT_SILENCE_MINUTES:0}  # 0 = disabled
     email:
-      enabled: false
-      from: alerts@nibbank.et
-      to: operations@nibbank.et
-      smtp-host: smtp.nibbank.et
-      smtp-port: 587
+      enabled: ${NIB_ALERT_EMAIL_ENABLED:false}
+      auto-dispatch-critical: ${NIB_ALERT_EMAIL_AUTO_CRITICAL:false}
+      from: ${NIB_ALERT_EMAIL_FROM:alerts@nibbank.et}
+      to: ${NIB_ALERT_EMAIL_TO:operations@nibbank.et}
+      smtp-password: ${NIB_SMTP_PASSWORD:}  # also stored AES-encrypted in system_configs
+
+logging:
+  level:
+    root: INFO
+    SECURITY_AUDIT: INFO

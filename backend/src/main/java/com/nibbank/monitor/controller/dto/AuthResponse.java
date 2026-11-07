@@ -11,6 +11,8 @@ public class AuthResponse {
     private String email;
     private List<String> roles;
     private List<String> permissions;
+    private boolean passwordChangeRequired;
+    private java.util.Map<String, Object> features = java.util.Map.of();
 
     public AuthResponse() {
     }
@@ -79,5 +81,21 @@ public class AuthResponse {
 
     public void setPermissions(List<String> permissions) {
         this.permissions = permissions;
+    }
+
+    public boolean isPasswordChangeRequired() {
+        return passwordChangeRequired;
+    }
+
+    public void setPasswordChangeRequired(boolean passwordChangeRequired) {
+        this.passwordChangeRequired = passwordChangeRequired;
+    }
+
+    public java.util.Map<String, Object> getFeatures() {
+        return features;
+    }
+
+    public void setFeatures(java.util.Map<String, Object> features) {
+        this.features = features;
     }
 }

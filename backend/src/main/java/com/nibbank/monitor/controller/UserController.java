@@ -1,126 +1,247 @@
 package com.nibbank.monitor.controller;
 
+import com.nibbank.monitor.controller.dto.AuthRequests.ResetPasswordRequest;
+import com.nibbank.monitor.controller.dto.AuthRequests.RolesRequest;
 import com.nibbank.monitor.controller.dto.CreateUserRequest;
-import com.nibbank.monitor.controller.dto.UpdateRolesRequest;
 import com.nibbank.monitor.controller.dto.UserDTO;
 import com.nibbank.monitor.entity.Role;
 import com.nibbank.monitor.entity.User;
+import com.nibbank.monitor.exception.ApiException;
 import com.nibbank.monitor.repository.RoleRepository;
 import com.nibbank.monitor.repository.UserRepository;
+import com.nibbank.monitor.security.LoginAttemptService;
+import com.nibbank.monitor.security.PasswordPolicy;
+import com.nibbank.monitor.util.LogSanitizer;
 import jakarta.validation.Valid;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
-import java.util.stream.Collectors;
 
+/**
+ * Staff account administration — ROLE_ADMIN only.
+ * Guard rails: administrators cannot disable themselves or drop their own admin role, and the last
+ * enabled administrator can never be disabled or demoted (prevents total lock-out).
+ */
 @RestController
 @RequestMapping("/api/users")
+@PreAuthorize("hasRole('ADMIN')")
 public class UserController {
+
+    private static final Logger securityAudit = LoggerFactory.getLogger("SECURITY_AUDIT");
+    private static final String ADMIN_ROLE = "ROLE_ADMIN";
 
     private final UserRepository userRepository;
     private final RoleRepository roleRepository;
     private final PasswordEncoder passwordEncoder;
+    private final LoginAttemptService loginAttemptService;
 
     public UserController(UserRepository userRepository,
                           RoleRepository roleRepository,
-                          PasswordEncoder passwordEncoder) {
+                          PasswordEncoder passwordEncoder,
+                          LoginAttemptService loginAttemptService) {
         this.userRepository = userRepository;
         this.roleRepository = roleRepository;
         this.passwordEncoder = passwordEncoder;
+        this.loginAttemptService = loginAttemptService;
     }
 
     @GetMapping
+    @Transactional(readOnly = true)
     public ResponseEntity<List<UserDTO>> getAllUsers() {
-        List<User> users = userRepository.findAll();
-        List<UserDTO> dtoList = users.stream()
+        return ResponseEntity.ok(userRepository.findAll().stream()
+            .filter(u -> u.getDeletedAt() == null)
             .map(UserDTO::fromEntity)
-            .collect(Collectors.toList());
-        return ResponseEntity.ok(dtoList);
+            .toList());
     }
 
     @GetMapping("/{id}")
+    @Transactional(readOnly = true)
     public ResponseEntity<UserDTO> getUserById(@PathVariable Long id) {
-        return userRepository.findById(id)
-            .map(u -> ResponseEntity.ok(UserDTO.fromEntity(u)))
-            .orElse(ResponseEntity.notFound().build());
+        return ResponseEntity.ok(UserDTO.fromEntity(findUser(id)));
     }
 
     @PostMapping
-    public ResponseEntity<?> createUser(@Valid @RequestBody CreateUserRequest request) {
-        if (userRepository.existsByUsername(request.getUsername())) {
-            return ResponseEntity.badRequest().body(Map.of("error", "Username already exists: " + request.getUsername()));
-        }
+    @Transactional
+    public ResponseEntity<UserDTO> createUser(@Valid @RequestBody CreateUserRequest request, Authentication authentication) {
+        String username = request.getUsername().trim();
+        String email = request.getEmail().trim().toLowerCase(Locale.ROOT);
 
-        if (userRepository.existsByEmail(request.getEmail())) {
-            return ResponseEntity.badRequest().body(Map.of("error", "Email already exists: " + request.getEmail()));
+        if (userRepository.existsByUsernameIgnoreCase(username)) {
+            throw ApiException.badRequest("Username already exists: " + username);
         }
+        if (userRepository.existsByEmailIgnoreCase(email)) {
+            throw ApiException.badRequest("Email already exists: " + email);
+        }
+        PasswordPolicy.enforce(request.getPassword(), username);
+        Set<Role> roles = resolveRoles(request.getRoles());
 
         User user = new User();
-        user.setUsername(request.getUsername());
+        user.setUsername(username);
         user.setPassword(passwordEncoder.encode(request.getPassword()));
-        user.setFullName(request.getFullName());
-        user.setEmail(request.getEmail());
-        user.setDepartment(request.getDepartment() != null ? request.getDepartment() : "General Operations");
+        user.setFullName(request.getFullName().trim());
+        user.setEmail(email);
+        user.setDepartment(request.getDepartment() != null && !request.getDepartment().isBlank()
+            ? request.getDepartment().trim() : "General Operations");
         user.setEnabled(true);
-
-        Set<Role> roles = new HashSet<>();
-        if (request.getRoles() != null && !request.getRoles().isEmpty()) {
-            for (String roleName : request.getRoles()) {
-                roleRepository.findByName(roleName).ifPresent(roles::add);
-            }
-        }
-        if (roles.isEmpty()) {
-            roleRepository.findByName("ROLE_OPERATOR").ifPresent(roles::add);
-        }
         user.setRoles(roles);
+        // The administrator set a temporary password: the user must choose their own at first login
+        user.setPasswordChangeRequired(true);
 
         User saved = userRepository.save(user);
+        securityAudit.info("USER_CREATED by={} user={} roles={}", actor(authentication), LogSanitizer.clean(username), roleNames(roles));
         return ResponseEntity.ok(UserDTO.fromEntity(saved));
     }
 
+    /** Body {@code {"enabled": true|false}}; without a body the current state is toggled. */
     @PutMapping("/{id}/status")
-    public ResponseEntity<?> toggleUserStatus(
-            @PathVariable Long id,
-            @RequestBody(required = false) Map<String, Boolean> body) {
+    @Transactional
+    public ResponseEntity<UserDTO> updateUserStatus(@PathVariable Long id,
+                                                    @RequestBody(required = false) Map<String, Boolean> body,
+                                                    Authentication authentication) {
+        User user = findUser(id);
+        boolean enable = body != null && body.get("enabled") != null
+            ? body.get("enabled")
+            : !Boolean.TRUE.equals(user.getEnabled());
 
-        Optional<User> userOpt = userRepository.findById(id);
-        if (userOpt.isEmpty()) {
-            return ResponseEntity.notFound().build();
+        if (!enable) {
+            if (user.getUsername().equals(authentication.getName())) {
+                throw ApiException.badRequest("You cannot disable your own account");
+            }
+            if (isEnabledAdmin(user) && userRepository.countEnabledUsersWithRole(ADMIN_ROLE) <= 1) {
+                throw ApiException.badRequest("Cannot disable the last active administrator");
+            }
+            user.revokeIssuedTokens();
         }
-
-        User user = userOpt.get();
-        if (body != null && body.containsKey("enabled")) {
-            user.setEnabled(body.get("enabled"));
-        } else {
-            user.setEnabled(!Boolean.TRUE.equals(user.getEnabled()));
-        }
-
+        user.setEnabled(enable);
         User saved = userRepository.save(user);
+        securityAudit.info("USER_STATUS_CHANGED by={} user={} enabled={}", actor(authentication), LogSanitizer.clean(user.getUsername()), enable);
         return ResponseEntity.ok(UserDTO.fromEntity(saved));
     }
 
     @PutMapping("/{id}/roles")
-    public ResponseEntity<?> updateUserRoles(
-            @PathVariable Long id,
-            @RequestBody UpdateRolesRequest request) {
+    @Transactional
+    public ResponseEntity<UserDTO> updateUserRoles(@PathVariable Long id,
+                                                   @Valid @RequestBody RolesRequest request,
+                                                   Authentication authentication) {
+        User user = findUser(id);
+        Set<Role> newRoles = resolveRoles(request.roles());
+        boolean losesAdmin = hasRole(user, ADMIN_ROLE) && newRoles.stream().noneMatch(r -> ADMIN_ROLE.equals(r.getName()));
 
-        Optional<User> userOpt = userRepository.findById(id);
-        if (userOpt.isEmpty()) {
-            return ResponseEntity.notFound().build();
-        }
-
-        User user = userOpt.get();
-        Set<Role> newRoles = new HashSet<>();
-        if (request.getRoles() != null) {
-            for (String rName : request.getRoles()) {
-                roleRepository.findByName(rName).ifPresent(newRoles::add);
+        if (losesAdmin) {
+            if (user.getUsername().equals(authentication.getName())) {
+                throw ApiException.badRequest("You cannot remove your own administrator role");
+            }
+            if (Boolean.TRUE.equals(user.getEnabled()) && userRepository.countEnabledUsersWithRole(ADMIN_ROLE) <= 1) {
+                throw ApiException.badRequest("Cannot remove the administrator role from the last active administrator");
             }
         }
 
         user.setRoles(newRoles);
         User saved = userRepository.save(user);
+        securityAudit.info("USER_ROLES_CHANGED by={} user={} roles={}", actor(authentication), LogSanitizer.clean(user.getUsername()), roleNames(newRoles));
         return ResponseEntity.ok(UserDTO.fromEntity(saved));
+    }
+
+    /** Administrative password reset: sets a temporary password, unlocks the account, forces a change at next login. */
+    @PutMapping("/{id}/password")
+    @Transactional
+    public ResponseEntity<UserDTO> resetPassword(@PathVariable Long id,
+                                                 @Valid @RequestBody ResetPasswordRequest request,
+                                                 Authentication authentication) {
+        User user = findUser(id);
+        PasswordPolicy.enforce(request.newPassword(), user.getUsername());
+        user.setPassword(passwordEncoder.encode(request.newPassword()));
+        user.setPasswordChangeRequired(true);
+        user.revokeIssuedTokens();
+        User saved = userRepository.save(user);
+        loginAttemptService.reset(user.getUsername());
+        securityAudit.info("USER_PASSWORD_RESET by={} user={}", actor(authentication), LogSanitizer.clean(user.getUsername()));
+        return ResponseEntity.ok(UserDTO.fromEntity(saved));
+    }
+
+    /** Edit profile fields (full name, e-mail, department). Username and credentials are not editable here. */
+    @PutMapping("/{id}")
+    @Transactional
+    public ResponseEntity<UserDTO> updateProfile(@PathVariable Long id,
+                                                 @Valid @RequestBody com.nibbank.monitor.controller.dto.AuthRequests.UpdateProfileRequest request,
+                                                 Authentication authentication) {
+        User user = findUser(id);
+        String email = request.email().trim().toLowerCase(Locale.ROOT);
+        if (!email.equalsIgnoreCase(user.getEmail()) && userRepository.existsByEmailIgnoreCase(email)) {
+            throw ApiException.badRequest("Email already exists: " + email);
+        }
+        user.setFullName(request.fullName().trim());
+        user.setEmail(email);
+        user.setDepartment(request.department() == null || request.department().isBlank()
+            ? user.getDepartment() : request.department().trim());
+        User saved = userRepository.save(user);
+        securityAudit.info("USER_PROFILE_UPDATED by={} user={}", actor(authentication), LogSanitizer.clean(user.getUsername()));
+        return ResponseEntity.ok(UserDTO.fromEntity(saved));
+    }
+
+    /**
+     * Soft delete: disables the account, revokes its sessions and hides it from the directory. The row is kept so
+     * the username can never be reused and audit records stay attributable.
+     */
+    @DeleteMapping("/{id}")
+    @Transactional
+    public ResponseEntity<Void> deleteUser(@PathVariable Long id, Authentication authentication) {
+        User user = findUser(id);
+        if (user.getUsername().equals(authentication.getName())) {
+            throw ApiException.badRequest("You cannot delete your own account");
+        }
+        if (isEnabledAdmin(user) && userRepository.countEnabledUsersWithRole(ADMIN_ROLE) <= 1) {
+            throw ApiException.badRequest("Cannot delete the last active administrator");
+        }
+        user.setEnabled(false);
+        user.setDeletedAt(java.time.LocalDateTime.now());
+        user.revokeIssuedTokens();
+        userRepository.save(user);
+        loginAttemptService.reset(user.getUsername());
+        securityAudit.info("USER_DELETED by={} user={}", actor(authentication), LogSanitizer.clean(user.getUsername()));
+        return ResponseEntity.noContent().build();
+    }
+
+    private User findUser(Long id) {
+        return userRepository.findById(id)
+            .filter(u -> u.getDeletedAt() == null)
+            .orElseThrow(() -> ApiException.notFound("User not found"));
+    }
+
+    private Set<Role> resolveRoles(Collection<String> requested) {
+        if (requested == null || requested.isEmpty()) {
+            throw ApiException.badRequest("At least one role must be assigned");
+        }
+        Set<Role> roles = new HashSet<>();
+        for (String name : requested) {
+            String roleName = name == null ? "" : name.trim();
+            Role role = roleRepository.findByName(roleName)
+                .orElseThrow(() -> ApiException.badRequest("Unknown role: " + LogSanitizer.clean(roleName)));
+            roles.add(role);
+        }
+        return roles;
+    }
+
+    private static boolean hasRole(User user, String roleName) {
+        return user.getRoles() != null && user.getRoles().stream().anyMatch(r -> roleName.equals(r.getName()));
+    }
+
+    private static boolean isEnabledAdmin(User user) {
+        return Boolean.TRUE.equals(user.getEnabled()) && hasRole(user, ADMIN_ROLE);
+    }
+
+    private static List<String> roleNames(Set<Role> roles) {
+        return roles.stream().map(Role::getName).sorted().toList();
+    }
+
+    private static String actor(Authentication authentication) {
+        return LogSanitizer.clean(authentication != null ? authentication.getName() : "unknown");
     }
 }

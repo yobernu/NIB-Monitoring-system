@@ -14,6 +14,12 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Base64;
 
+/**
+ * AES-256-GCM authenticated encryption for secrets at rest (NFR-1.1).
+ * Ciphertext layout: Base64( 12-byte random IV || ciphertext || 16-byte tag ).
+ * The master key must be exactly 256 bits, supplied as 64 hex characters (NIB_AES_MASTER_KEY);
+ * anything else aborts startup rather than silently weakening the key.
+ */
 @Service
 public class EncryptionService {
 
@@ -23,20 +29,27 @@ public class EncryptionService {
     private static final String TRANSFORMATION = "AES/GCM/NoPadding";
     private static final int GCM_TAG_LENGTH = 128; // bits
     private static final int IV_LENGTH = 12; // 96 bits recommended for GCM
+    private static final int KEY_HEX_LENGTH = 64; // 32 bytes
 
     private final SecretKey secretKey;
     private final SecureRandom secureRandom;
 
-    public EncryptionService(@Value("${nib.security.aes.master-key:6e69622d62616e6b2d7365637572652d6b65792d323032362d61657332353621}") String hexKey) {
+    public EncryptionService(@Value("${nib.security.aes.master-key}") String hexKey) {
+        this.secretKey = new SecretKeySpec(parseKey(hexKey), ALGORITHM);
         this.secureRandom = new SecureRandom();
-        byte[] keyBytes = hexStringToByteArray(hexKey);
-        // Ensure 32 bytes (256 bits)
-        if (keyBytes.length != 32) {
-            byte[] padded = new byte[32];
-            System.arraycopy(keyBytes, 0, padded, 0, Math.min(keyBytes.length, 32));
-            keyBytes = padded;
+    }
+
+    private static byte[] parseKey(String hexKey) {
+        String key = hexKey == null ? "" : hexKey.trim();
+        if (key.length() != KEY_HEX_LENGTH || !key.matches("[0-9a-fA-F]+")) {
+            throw new IllegalStateException(
+                "nib.security.aes.master-key (NIB_AES_MASTER_KEY) must be exactly 64 hexadecimal characters (256-bit key)");
         }
-        this.secretKey = new SecretKeySpec(keyBytes, ALGORITHM);
+        byte[] data = new byte[KEY_HEX_LENGTH / 2];
+        for (int i = 0; i < KEY_HEX_LENGTH; i += 2) {
+            data[i / 2] = (byte) ((Character.digit(key.charAt(i), 16) << 4) + Character.digit(key.charAt(i + 1), 16));
+        }
+        return data;
     }
 
     public String encrypt(String plaintext) {
@@ -48,20 +61,16 @@ public class EncryptionService {
             secureRandom.nextBytes(iv);
 
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-            GCMParameterSpec parameterSpec = new GCMParameterSpec(GCM_TAG_LENGTH, iv);
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey, parameterSpec);
-
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey, new GCMParameterSpec(GCM_TAG_LENGTH, iv));
             byte[] cipherText = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
 
-            // Combine IV + CipherText
             ByteBuffer byteBuffer = ByteBuffer.allocate(iv.length + cipherText.length);
             byteBuffer.put(iv);
             byteBuffer.put(cipherText);
-
             return Base64.getEncoder().encodeToString(byteBuffer.array());
         } catch (Exception e) {
-            log.error("AES-256-GCM encryption failure", e);
-            throw new RuntimeException("Encryption error occurred", e);
+            log.error("AES-256-GCM encryption failure: {}", e.getClass().getSimpleName());
+            throw new IllegalStateException("Encryption error occurred", e);
         }
     }
 
@@ -71,39 +80,22 @@ public class EncryptionService {
         }
         try {
             byte[] decoded = Base64.getDecoder().decode(base64CipherText);
-            if (decoded.length < IV_LENGTH) {
+            if (decoded.length < IV_LENGTH + GCM_TAG_LENGTH / 8) {
                 throw new IllegalArgumentException("Invalid encrypted payload length");
             }
-
             ByteBuffer byteBuffer = ByteBuffer.wrap(decoded);
             byte[] iv = new byte[IV_LENGTH];
             byteBuffer.get(iv);
-
             byte[] cipherText = new byte[byteBuffer.remaining()];
             byteBuffer.get(cipherText);
 
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-            GCMParameterSpec parameterSpec = new GCMParameterSpec(GCM_TAG_LENGTH, iv);
-            cipher.init(Cipher.DECRYPT_MODE, secretKey, parameterSpec);
-
-            byte[] plainText = cipher.doFinal(cipherText);
-            return new String(plainText, StandardCharsets.UTF_8);
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, new GCMParameterSpec(GCM_TAG_LENGTH, iv));
+            return new String(cipher.doFinal(cipherText), StandardCharsets.UTF_8);
         } catch (Exception e) {
-            log.error("AES-256-GCM decryption failure", e);
-            throw new RuntimeException("Decryption error occurred", e);
+            // Never log ciphertext or key material
+            log.warn("AES-256-GCM decryption failure: {}", e.getClass().getSimpleName());
+            throw new IllegalStateException("Decryption error occurred", e);
         }
-    }
-
-    private byte[] hexStringToByteArray(String s) {
-        if (s == null || s.isEmpty()) {
-            return new byte[32];
-        }
-        int len = s.length();
-        byte[] data = new byte[len / 2];
-        for (int i = 0; i < len; i += 2) {
-            data[i / 2] = (byte) ((Character.digit(s.charAt(i), 16) << 4)
-                                 + Character.digit(s.charAt(i+1), 16));
-        }
-        return data;
     }
 }
