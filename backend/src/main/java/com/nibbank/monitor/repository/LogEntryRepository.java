@@ -40,4 +40,17 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Long>, JpaSp
     List<Object[]> countLogsGroupedByLevel();
 
     List<LogEntry> findTop5ByLogLevelInOrderByTimestampDesc(List<LogLevel> logLevels);
+
+    /** [serverName, count] of lines with one of {@code levels} at or after {@code since} (alert burst rule). */
+    @Query("SELECT l.serverName, COUNT(l) FROM LogEntry l WHERE l.timestamp >= :since AND l.logLevel IN :levels GROUP BY l.serverName")
+    List<Object[]> countByServerSince(@Param("since") LocalDateTime since, @Param("levels") List<LogLevel> levels);
+
+    @Query("SELECT MAX(l.timestamp) FROM LogEntry l WHERE l.serverName = :serverName")
+    LocalDateTime findLatestTimestampForServer(@Param("serverName") String serverName);
+
+    /** [year, month, day, hour, level, count] for lines at or after {@code since} (dashboard trend chart). */
+    @Query("SELECT YEAR(l.timestamp), MONTH(l.timestamp), DAY(l.timestamp), HOUR(l.timestamp), l.logLevel, COUNT(l) "
+        + "FROM LogEntry l WHERE l.timestamp >= :since "
+        + "GROUP BY YEAR(l.timestamp), MONTH(l.timestamp), DAY(l.timestamp), HOUR(l.timestamp), l.logLevel")
+    List<Object[]> countByHourAndLevelSince(@Param("since") LocalDateTime since);
 }
