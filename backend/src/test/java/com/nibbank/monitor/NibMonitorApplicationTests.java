@@ -16,6 +16,13 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest
+@org.springframework.test.context.TestPropertySource(properties = {
+    // This legacy end-to-end test asserts on the generated sample dataset (TX-NIB-10001 ...),
+    // so it opts in to seeding and uses its own isolated in-memory database.
+    "nib.bootstrap.seed-sample-logs=true",
+    "nib.alerts.email.smtp-password=NibSmtpP@ssw0rd2026!",
+    "spring.datasource.url=jdbc:h2:mem:legacy;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;NON_KEYWORDS=TIMESTAMP,USER,VALUE"
+})
 class NibMonitorApplicationTests {
 
     @Autowired

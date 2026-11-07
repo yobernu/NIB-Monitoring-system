@@ -1,0 +1,54 @@
+# Test profile: in-memory H2 in MySQL compatibility mode.
+# Activated automatically by maven-surefire (spring.profiles.active=test).
+spring:
+  datasource:
+    url: jdbc:h2:mem:nibtest;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;NON_KEYWORDS=TIMESTAMP,USER,VALUE
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+  jpa:
+    database-platform: org.hibernate.dialect.H2Dialect
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: false
+
+nib:
+  bootstrap:
+    seed-demo-users: true
+    seed-sample-logs: false
+    demo-users:
+      - { username: tiruwork, password: "NibAdmin2026!",    full-name: Tiruwork,          email: tiruwork@nibbank.et, department: "Executive Security & IT",        role: ROLE_ADMIN }
+      - { username: emeliya,  password: "NibOperator2026!", full-name: Emeliya Abraham,   email: emeliya@nibbank.et,  department: "NOC & Integration Operations",   role: ROLE_OPERATOR }
+      - { username: hilwa,    password: "NibAuditor2026!",  full-name: Hilwa Bahru,       email: hilwa@nibbank.et,    department: "Risk & Compliance Audit",        role: ROLE_AUDITOR }
+      - { username: taye,     password: "NibSupport2026!",  full-name: Taye,              email: taye@nibbank.et,     department: "Customer Support & Incident Desk", role: ROLE_SUPPORT }
+      - { username: admin,    password: "NibAdmin2026!",    full-name: Nib Administrator, email: admin@nibbank.et,    department: "Enterprise Security",            role: ROLE_ADMIN }
+  features:
+    simulation-enabled: true
+  security:
+    jwt:
+      secret: 404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970
+    aes:
+      master-key: 6e69622d62616e6b2d7365637572652d6b65792d323032362d61657332353621
+    cors:
+      allowed-origins: http://localhost:5173,http://localhost:5174
+    login:
+      max-attempts-per-user: 5
+      # All MockMvc requests share one client IP; per-IP throttling is covered by LoginAttemptServiceTest
+      max-attempts-per-ip: 100000
+  alerts:
+    rules:
+      # Tests call AlertRuleService.evaluate() explicitly; the scheduler stays off
+      enabled: false
+      initial-delay-ms: 3600000
+      interval-ms: 3600000
+  log:
+    watcher:
+      # Keep the background watcher effectively idle during tests
+      directories: ./test-watch/incoming
+      interval-ms: 3600000
+
+logging:
+  level:
+    root: WARN
+    com.nibbank.monitor: WARN
+    SECURITY_AUDIT: WARN

@@ -8,3 +8,7 @@ node_modules/
 
 .idea/
 ~$*
+# Secrets / local environment files
+.env
+*.env
+/backend/src/main/resources/application-local.yml
