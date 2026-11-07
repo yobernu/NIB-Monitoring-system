@@ -2,7 +2,7 @@ package com.nibbank.monitor.controller.dto;
 
 import com.nibbank.monitor.entity.LogEntry;
 import com.nibbank.monitor.entity.LogLevel;
-import com.nibbank.monitor.service.PiiAuditService;
+import com.nibbank.monitor.util.PiiMasker;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -45,9 +45,6 @@ public class LogEntryDTO {
         dto.setServerName(entity.getServerName());
         dto.setServerIp(entity.getServerIp());
         dto.setServiceName(entity.getServiceName());
-        dto.setMessage(entity.getMessage());
-        dto.setExceptionDetails(entity.getExceptionDetails());
-        dto.setRawLog(entity.getRawLog());
         dto.setTransactionId(entity.getTransactionId());
         dto.setAmount(entity.getAmount());
         dto.setCurrency(entity.getCurrency());
@@ -55,19 +52,29 @@ public class LogEntryDTO {
         dto.setResponseCode(entity.getResponseCode());
         dto.setHopSequence(entity.getHopSequence());
         dto.setIsOnline(entity.getIsOnline());
-        dto.setDebtorName(entity.getDebtorName());
-        dto.setCreditorName(entity.getCreditorName());
         dto.setSenderBank(entity.getSenderBank());
         dto.setReceiverBank(entity.getReceiverBank());
         dto.setIpsMessageId(entity.getIpsMessageId());
         dto.setExecutionStatus(entity.getExecutionStatus());
-        dto.setRemarks(entity.getRemarks());
 
         if (maskPii) {
-            dto.setPhoneNumber(PiiAuditService.maskPhone(entity.getPhoneNumber()));
-            dto.setAccountNumber(PiiAuditService.maskAccount(entity.getAccountNumber()));
-            dto.setCreditorAccount(PiiAuditService.maskAccount(entity.getCreditorAccount()));
+            // FR-4.1 / NFR-1.4: structured PII and any PII embedded in free text are masked by default
+            dto.setMessage(PiiMasker.maskText(entity.getMessage()));
+            dto.setExceptionDetails(PiiMasker.maskText(entity.getExceptionDetails()));
+            dto.setRawLog(PiiMasker.maskText(entity.getRawLog()));
+            dto.setRemarks(PiiMasker.maskText(entity.getRemarks()));
+            dto.setDebtorName(PiiMasker.maskName(entity.getDebtorName()));
+            dto.setCreditorName(PiiMasker.maskName(entity.getCreditorName()));
+            dto.setPhoneNumber(PiiMasker.maskPhone(entity.getPhoneNumber()));
+            dto.setAccountNumber(PiiMasker.maskAccount(entity.getAccountNumber()));
+            dto.setCreditorAccount(PiiMasker.maskAccount(entity.getCreditorAccount()));
         } else {
+            dto.setMessage(entity.getMessage());
+            dto.setExceptionDetails(entity.getExceptionDetails());
+            dto.setRawLog(entity.getRawLog());
+            dto.setRemarks(entity.getRemarks());
+            dto.setDebtorName(entity.getDebtorName());
+            dto.setCreditorName(entity.getCreditorName());
             dto.setPhoneNumber(entity.getPhoneNumber());
             dto.setAccountNumber(entity.getAccountNumber());
             dto.setCreditorAccount(entity.getCreditorAccount());

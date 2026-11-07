@@ -4,6 +4,7 @@ import jakarta.persistence.*;
 import java.time.LocalDateTime;
 
 @Entity
+@org.hibernate.annotations.Immutable
 @Table(name = "pii_audit_logs", indexes = {
     @Index(name = "idx_pii_audit_user", columnList = "operator_username"),
     @Index(name = "idx_pii_audit_timestamp", columnList = "timestamp")
