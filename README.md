@@ -9,7 +9,7 @@ Enterprise-grade, full-stack Log Monitoring and Multi-Hop Transaction Correlatio
 - **Backend**: Java 21, Spring Boot 3.3.4, Spring Data JPA, Spring Security with Dynamic RBAC, JJWT, JavaMail
 - **Database**: MySQL (Production profile `mysql`) / Embedded H2 with MySQL dialect compatibility (Zero-config development profile `dev`)
 - **Encryption**: AES-256-GCM (Galois/Counter Mode) authenticated encryption for secrets at rest
-- **Frontend**: React 18, Vite, Tailwind CSS, Lucide Icons, Axios (Nib Navy `#002B49` & Gold `#C59B27` branding)
+- **Frontend**: React 18, React Router, Vite, Tailwind CSS (design tokens, light/dark themes), Recharts, Lucide Icons, Axios — Nib Brown `#6B3410` primary, Nib Gold `#F2A900` accent
 
 ---
 
@@ -43,11 +43,7 @@ Enterprise-grade, full-stack Log Monitoring and Multi-Hop Transaction Correlatio
 
 ### 4. User Management & Dynamic RBAC
 - Dedicated **Users Page** with staff directory, role badges, active/disabled status toggles, dynamic role modifier, and "Add Staff Account" modal.
-- **Pre-Seeded Staff Personas**:
-  - **Tiruwork** (`tiruwork` / `NibAdmin2026!`): `ROLE_ADMIN`
-  - **Emeliya Abraham** (`emeliya` / `NibOperator2026!`): `ROLE_OPERATOR`
-  - **Hilwa Bahru** (`hilwa` / `NibAuditor2026!`): `ROLE_AUDITOR`
-  - **Taye** (`taye` / `NibSupport2026!`): `ROLE_SUPPORT`
+- **Development personas** (`dev`/`test` profiles only, defined in `application-dev.yml`): `tiruwork` (ADMIN), `emeliya` (OPERATOR), `hilwa` (AUDITOR), `taye` (SUPPORT). They are never created in production, and any production account still using a previously published demo password is forced to change it at next login.
 - **Dynamic Endpoints**:
   - `GET /api/users`: List all staff accounts with dynamic roles & permissions
   - `POST /api/users`: Create a new staff account with BCrypt password hashing
@@ -70,43 +66,57 @@ Enterprise-grade, full-stack Log Monitoring and Multi-Hop Transaction Correlatio
 
 ## 🏃 Running the Application
 
-### Option A: Complete All-in-One Standalone Application (Backend + Frontend)
+### Local development (dev profile)
 
-The compiled frontend is embedded inside Spring Boot's static resources.
+`mvn spring-boot:run` activates the `dev` profile automatically: local MySQL (`root/root` unless overridden), public development secrets, demo personas, simulation enabled, CORS for the Vite dev server.
 
-```powershell
-# Set Java 21 environment and run
-$env:JAVA_HOME = "C:\Program Files\Java\jdk-21.0.12.1"
-cd backend
-mvn spring-boot:run
+```bash
+# Terminal 1: backend on :8080
+cd backend && mvn spring-boot:run
+
+# Terminal 2 (optional): frontend with hot reload on :5174 (proxies /api to :8080)
+cd frontend && npm install && npm run dev
 ```
-Open **[http://localhost:8080](http://localhost:8080)** in your browser.
 
-### Option B: Frontend Hot-Reloading Development Mode
+### Production / on-prem (packaged JAR)
 
-For rapid frontend development with Vite HMR:
+The packaged JAR has **no default secrets**. It refuses to start when a secret is missing, malformed, or equal to a public development value, or when demo seeding is enabled.
 
-```powershell
-# Terminal 1: Backend
-$env:JAVA_HOME = "C:\Program Files\Java\jdk-21.0.12.1"
-cd backend
-mvn spring-boot:run
-
-# Terminal 2: Frontend
-cd frontend
-npm run dev
+```bash
+cd frontend && npm ci && npm run build:embed   # builds the UI and embeds it into backend static resources
+cd ../backend && mvn clean package          # runs the full test suite
+java -jar target/nib-monitor-1.0.0.jar      # with the environment below (e.g. systemd EnvironmentFile, chmod 600)
 ```
-Open **[http://localhost:5173](http://localhost:5173)** in your browser (all `/api` calls are proxied to port 8080).
+
+| Variable | Required | Notes |
+| :--- | :--- | :--- |
+| `SPRING_PROFILES_ACTIVE` | recommended | `prod` |
+| `SPRING_DATASOURCE_URL` / `_USERNAME` / `_PASSWORD` | yes | Dedicated least-privilege MySQL user (never `root`) |
+| `NIB_JWT_SECRET` | yes | `openssl rand -base64 64` (≥ 384 bits, HS384) |
+| `NIB_AES_MASTER_KEY` | yes | `openssl rand -hex 32` (256-bit AES-GCM key) |
+| `NIB_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` / `_EMAIL` | first start only | Creates the first administrator when no account exists; password change is forced at first login. Remove afterwards. |
+| `NIB_FORWARD_HEADERS_STRATEGY` | behind a proxy | `native` so audit logs record the real client IP from the bank's reverse proxy |
+| `NIB_CORS_ALLOWED_ORIGINS` | no | Empty = same-origin only (default) |
+| `NIB_LOG_WATCHER_DIRS` | no | Comma-separated incoming folders (default `./data/logs/watch/incoming`) |
+| `NIB_SIMULATION_ENABLED` | no | Keep `false` in production |
+| `NIB_ALERT_EMAIL_ENABLED` | no | `true` to e-mail alerts (otherwise the console reports *disabled* honestly) |
+| `NIB_SMTP_HOST` / `NIB_SMTP_PORT` / `NIB_SMTP_USERNAME` / `NIB_SMTP_PASSWORD` | with e-mail | Bank SMTP relay (STARTTLS required by default); password also stored AES-256-GCM encrypted |
+| `NIB_ALERT_EMAIL_TO` / `NIB_ALERT_EMAIL_FROM` | no | Default `operations@nibbank.et` / `alerts@nibbank.et` |
+| `NIB_ALERT_EMAIL_AUTO_CRITICAL` | no | `true` = rule-raised CRITICAL alerts are e-mailed automatically |
+| `NIB_ALERT_RULES_ENABLED` | no | Alert rules engine (burst > 5 errors/60 s, latency > 3500 ms, node DEGRADED/OFFLINE); default `true` |
+| `NIB_ALERT_SILENCE_MINUTES` | no | Raise an alert when a node sends no logs for N minutes; `0` (default) disables |
+| `NIB_EXPORT_MAX_ROWS` | no | CSV export cap (default 10,000 rows) |
+
+**Node metrics agent.** `deploy/node-metrics-agent.sh` runs on each monitored Linux node (cron, every minute) and pushes CPU / memory / disk utilisation to the console. Give each node its own service account holding `SERVERS_MANAGE`; configuration lives in `/etc/nib-monitor/agent.env` (root-only).
+
+Security behaviour in brief: every `/api/**` call needs a JWT and the matching permission; failed logins are rate-limited (5 per account / 15 min); passwords need 12+ characters with upper, lower, digit and symbol; customer PII is masked in every API response and only revealed through the audited unmask workflow (justification required, append-only `pii_audit_logs`, protected by MySQL triggers — see `src/main/resources/db/mysql/pii-audit-immutability.sql`).
 
 ---
 
 ## 🧪 Running Automated Tests
 
-Run the full end-to-end integration test suite:
-
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Java\jdk-21.0.12.1"
-cd backend
-mvn clean test
+```bash
+cd backend && mvn clean test     # in-memory H2 (MySQL mode); never touches the real database
+cd frontend && npm test && npm run lint
 ```
-Verifies table creation, heterogeneous parsing, multi-hop correlation, AES-256-GCM encryption, PII auditing, and chatbot queries.
+Covers parsers, ingestion, correlation, RBAC for every role, JWT/session revocation, lockout, password policy, PII masking and audited unmasking, error handling, security headers, and the UI permission gating.
