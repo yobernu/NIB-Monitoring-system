@@ -1,0 +1,1 @@
+import{d as r,j as e,f as n,F as o}from"./index-C3R5Jv5_.js";function i(){const{openTrace:s,viewCorrelatedLogs:a}=r();return e.jsxs(e.Fragment,{children:[e.jsx(n,{description:"Multi-hop payment journeys across SuperApp, ESB, EthSwitch and T24, with per-hop latency and failure points."}),e.jsx(o,{onSelectTx:s,onViewLogs:a})]})}export{i as default};
