@@ -5,18 +5,23 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 @Entity
+// Indexes are owned by the Flyway migrations (db/migration); these annotations document them.
+// A FULLTEXT index ft_logs_message_service (message, service_name) backs free-text search on MySQL.
 @Table(name = "logs", indexes = {
-    @Index(name = "idx_log_timestamp", columnList = "timestamp"),
-    @Index(name = "idx_log_level", columnList = "log_level"),
-    @Index(name = "idx_log_server", columnList = "server_name"),
-    @Index(name = "idx_log_service", columnList = "service_name"),
+    @Index(name = "idx_log_ts_level_server", columnList = "timestamp, log_level, server_name"),
+    @Index(name = "idx_log_server_ts", columnList = "server_name, timestamp"),
+    @Index(name = "idx_log_level_ts", columnList = "log_level, timestamp"),
+    @Index(name = "idx_log_online_level_ts", columnList = "is_online, log_level, timestamp"),
     @Index(name = "idx_log_tx_id", columnList = "transaction_id"),
-    @Index(name = "idx_log_is_online", columnList = "is_online")
+    @Index(name = "idx_log_account", columnList = "account_number"),
+    @Index(name = "idx_log_phone", columnList = "phone_number")
 })
 public class LogEntry {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @GeneratedValue(strategy = GenerationType.TABLE, generator = "logs_ids")
+    @TableGenerator(name = "logs_ids", table = IdBlocks.TABLE, pkColumnName = IdBlocks.NAME_COLUMN,
+        valueColumnName = IdBlocks.VALUE_COLUMN, pkColumnValue = "logs", allocationSize = IdBlocks.BLOCK_SIZE)
     private Long id;
 
     @Column(nullable = false)

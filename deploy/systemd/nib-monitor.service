@@ -1,0 +1,45 @@
+# NiB Monitor — systemd unit (on-prem Linux).
+# Install with deploy/install.sh, then: systemctl enable --now nib-monitor
+[Unit]
+Description=NiB Monitor - log monitoring and transaction correlation
+Documentation=file:///opt/nib-monitor/docs
+After=network-online.target mysql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nibmon
+Group=nibmon
+WorkingDirectory=/var/lib/nib-monitor
+# Secrets and settings (mode 600, owner root). See nib-monitor.env.example.
+EnvironmentFile=/etc/nib-monitor/nib-monitor.env
+ExecStart=/usr/bin/java -Xms512m -Xmx2g -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError \
+  -Djava.io.tmpdir=/var/lib/nib-monitor/tmp -Dfile.encoding=UTF-8 \
+  -jar /opt/nib-monitor/nib-monitor.jar
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=60
+LimitNOFILE=65536
+
+# --- sandboxing ---------------------------------------------------------------
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+# Writable: data (spool, watch folders) and logs. Add the log-drop folders of the monitored nodes here.
+ReadWritePaths=/var/lib/nib-monitor /var/log/nib-monitor
+
+[Install]
+WantedBy=multi-user.target

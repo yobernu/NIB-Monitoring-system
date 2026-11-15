@@ -1,0 +1,45 @@
+package com.nibbank.monitor.repository;
+
+import com.nibbank.monitor.entity.IngestionJob;
+import com.nibbank.monitor.entity.IngestionJob.Source;
+import com.nibbank.monitor.entity.IngestionJob.Status;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+
+@Repository
+public interface IngestionJobRepository extends JpaRepository<IngestionJob, Long> {
+
+    Optional<IngestionJob> findFirstByChecksumSha256AndServerNameAndStatusInOrderByIdDesc(
+        String checksumSha256, String serverName, Collection<Status> statuses);
+
+    long countBySourceAndStatusIn(Source source, Collection<Status> statuses);
+
+    List<IngestionJob> findBySourceAndStatusInOrderByIdAsc(Source source, Collection<Status> statuses);
+
+    Page<IngestionJob> findAllByOrderByIdDesc(Pageable pageable);
+
+    Page<IngestionJob> findByStatusOrderByIdDesc(Status status, Pageable pageable);
+
+    /** Resume point + counters, committed in the same transaction as the chunk they describe. */
+    @Modifying
+    @Query("UPDATE IngestionJob j SET j.linesRead = :linesRead, j.processedBytes = :processedBytes, "
+        + "j.ingestedCount = j.ingestedCount + :ingested, j.filteredCount = j.filteredCount + :filtered, "
+        + "j.skippedCount = j.skippedCount + :skipped, j.updatedAt = :now WHERE j.id = :id")
+    int recordProgress(@Param("id") Long id, @Param("linesRead") long linesRead, @Param("processedBytes") long processedBytes,
+                       @Param("ingested") long ingested, @Param("filtered") long filtered, @Param("skipped") long skipped,
+                       @Param("now") LocalDateTime now);
+
+    @Modifying
+    @Query("DELETE FROM IngestionJob j WHERE j.finishedAt < :cutoff AND j.status IN :statuses")
+    int deleteFinishedBefore(@Param("cutoff") LocalDateTime cutoff, @Param("statuses") Collection<Status> statuses);
+}

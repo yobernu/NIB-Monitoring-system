@@ -110,12 +110,31 @@ describe('AuditPage (/audit, PII_DECRYPT)', () => {
     }
   });
 
-  it('a load failure is reported', async () => {
+  it('a load failure is shown in place of the table with a Retry that reloads', async () => {
+    const user = userEvent.setup();
     auditApi.getPiiAudit.mockImplementation(async () => {
       throw { response: { status: 403, data: { message: 'You do not have permission to perform this action' } } };
     });
     render();
-    expect(await screen.findByText(/could not load the pii audit log/i)).toBeInTheDocument();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/the pii audit log could not be loaded/i);
+    expect(alert).toHaveTextContent('You do not have permission to perform this action');
+    expect(screen.queryByText(/no pii access has been recorded/i)).not.toBeInTheDocument();
+
+    auditApi.getPiiAudit.mockReset().mockResolvedValue(pageOf([row()]));
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('@hilwa')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('a failed refresh keeps the last records on screen', async () => {
+    const user = userEvent.setup();
+    render();
+    await screen.findByText('@hilwa');
+    auditApi.getPiiAudit.mockRejectedValue({ response: { status: 500, data: { message: 'Database busy' } } });
+    await user.click(screen.getByRole('button', { name: /reset/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/showing the last loaded data\. database busy/i);
+    expect(screen.getByText('@hilwa')).toBeInTheDocument();
   });
 
   it('toAuditParams never sends blank filters', () => {

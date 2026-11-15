@@ -8,7 +8,7 @@ const VARIANTS = {
   soft: 'bg-primary-soft text-primary hover:bg-primary-soft-strong',
   accent: 'bg-accent text-accent-fg hover:brightness-95 shadow-sm',
   ghost: 'text-muted hover:text-fg hover:bg-surface-2',
-  danger: 'bg-danger text-white hover:brightness-95 shadow-sm',
+  danger: 'bg-danger text-danger-fg hover:brightness-95 shadow-sm',
   'danger-soft': 'bg-danger-soft text-danger hover:brightness-95',
   link: 'text-primary hover:underline underline-offset-2 px-0 py-0 h-auto',
 };
@@ -82,7 +82,7 @@ export const IconButton = forwardRef(function IconButton(
     >
       <Icon className="w-[18px] h-[18px]" aria-hidden="true" />
       {badge != null && badge !== 0 && (
-        <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-danger text-white text-[10px] font-bold leading-[18px] text-center">
+        <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-danger text-danger-fg text-[11px] font-bold leading-[18px] text-center">
           {badge > 99 ? '99+' : badge}
         </span>
       )}

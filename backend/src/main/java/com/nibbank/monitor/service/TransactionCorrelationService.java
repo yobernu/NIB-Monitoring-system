@@ -13,7 +13,12 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.Optional;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
 @Service
 public class TransactionCorrelationService {
@@ -29,22 +34,49 @@ public class TransactionCorrelationService {
         this.hopRepository = hopRepository;
     }
 
+    /**
+     * Correlates every transactional line of an ingestion chunk (inside the caller's transaction).
+     * <p>
+     * All traces of the chunk are loaded with their hops in one query; lines are then applied in file
+     * order. There is no JVM-wide lock: two writers racing to create the same trace collide on the unique
+     * transaction_id index, the chunk rolls back and is retried, and the retry finds the existing trace.
+     * Look-ups are case-insensitive, matching the MySQL column collation.
+     */
     @Transactional
-    public synchronized TransactionTrace correlate(LogEntry logEntry) {
-        String txId = logEntry.getTransactionId();
-        if (txId == null || txId.isBlank()) {
+    public void correlateAll(List<LogEntry> entries) {
+        List<LogEntry> transactional = entries.stream()
+            .filter(e -> e.getTransactionId() != null && !e.getTransactionId().isBlank())
+            .toList();
+        if (transactional.isEmpty()) {
+            return;
+        }
+        Map<String, TransactionTrace> traces = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        Set<String> ids = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        transactional.forEach(e -> ids.add(e.getTransactionId()));
+        for (TransactionTrace t : traceRepository.findAllWithHopsByTransactionIdIn(ids)) {
+            traces.put(t.getTransactionId(), t);
+        }
+        Set<TransactionTrace> touched = new LinkedHashSet<>();
+        for (LogEntry e : transactional) {
+            TransactionTrace trace = traces.computeIfAbsent(e.getTransactionId(), id -> traceRepository.save(
+                new TransactionTrace(id, e.getChannel() != null ? e.getChannel() : "SUPERAPP", e.getTimestamp())));
+            apply(trace, e);
+            touched.add(trace);
+        }
+        touched.forEach(TransactionCorrelationService::recomputeTimings);
+    }
+
+    /** Single-line convenience (same rules as {@link #correlateAll}). */
+    @Transactional
+    public TransactionTrace correlate(LogEntry logEntry) {
+        if (logEntry.getTransactionId() == null || logEntry.getTransactionId().isBlank()) {
             return null; // Non-transactional log (system/infra)
         }
+        correlateAll(List.of(logEntry));
+        return traceRepository.findByTransactionId(logEntry.getTransactionId()).orElse(null);
+    }
 
-        TransactionTrace trace = traceRepository.findByTransactionId(txId)
-            .orElseGet(() -> {
-                TransactionTrace newTrace = new TransactionTrace(txId,
-                    logEntry.getChannel() != null ? logEntry.getChannel() : "SUPERAPP",
-                    logEntry.getTimestamp());
-                newTrace.setId(null); // Ensure null ID for GenerationType.IDENTITY
-                return traceRepository.saveAndFlush(newTrace);
-            });
-
+    private void apply(TransactionTrace trace, LogEntry logEntry) {
         // Enrich trace metadata if missing
         if (trace.getSourceAccount() == null && logEntry.getAccountNumber() != null) {
             trace.setSourceAccount(logEntry.getAccountNumber());
@@ -115,7 +147,6 @@ public class TransactionCorrelationService {
             }
         } else {
             hop = new TransactionHop();
-            hop.setId(null); // Ensure null ID for GenerationType.IDENTITY
             hop.setTrace(trace);
             hop.setHopOrder(hopOrder);
             hop.setServerName(logEntry.getServerName());
@@ -142,8 +173,6 @@ public class TransactionCorrelationService {
             trace.setStatus("SUCCESS");
         }
 
-        recomputeTimings(trace);
-        return traceRepository.saveAndFlush(trace);
     }
 
     /**

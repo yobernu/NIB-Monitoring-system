@@ -35,6 +35,8 @@ public class LogEntryDTO {
     private String responseCode;
     private Integer hopSequence;
     private Boolean isOnline;
+    /** FR-3.2: the (unmasked) account is a Nib 7000-series customer account. */
+    private boolean customerAccountVerified;
 
     public static LogEntryDTO fromEntity(LogEntry entity, boolean maskPii) {
         if (entity == null) return null;
@@ -56,6 +58,7 @@ public class LogEntryDTO {
         dto.setReceiverBank(entity.getReceiverBank());
         dto.setIpsMessageId(entity.getIpsMessageId());
         dto.setExecutionStatus(entity.getExecutionStatus());
+        dto.setCustomerAccountVerified(com.nibbank.monitor.util.NibAccounts.isCustomerAccount(entity.getAccountNumber()));
 
         if (maskPii) {
             // FR-4.1 / NFR-1.4: structured PII and any PII embedded in free text are masked by default
@@ -290,5 +293,13 @@ public class LogEntryDTO {
 
     public void setRemarks(String remarks) {
         this.remarks = remarks;
+    }
+
+    public boolean isCustomerAccountVerified() {
+        return customerAccountVerified;
+    }
+
+    public void setCustomerAccountVerified(boolean customerAccountVerified) {
+        this.customerAccountVerified = customerAccountVerified;
     }
 }

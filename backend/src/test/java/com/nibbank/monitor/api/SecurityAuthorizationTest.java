@@ -96,7 +96,7 @@ class SecurityAuthorizationTest extends AbstractIntegrationTest {
 
     @Test
     void operatorCanUploadAndAcknowledge() throws Exception {
-        assertEquals(200, statusOf(multipart("/api/logs/upload").file(LOG_FILE).with(as("emeliya"))));
+        assertEquals(202, statusOf(multipart("/api/logs/upload").file(LOG_FILE).with(as("emeliya"))));
         assertEquals(200, statusOf(post("/api/alerts/" + alertId + "/acknowledge").with(as("emeliya"))));
     }
 

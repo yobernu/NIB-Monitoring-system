@@ -12,7 +12,7 @@ import java.util.Optional;
  * Append-only access to the PII audit ledger (FR-4.4).
  * Deliberately extends {@link Repository} (not JpaRepository) so that no update or delete
  * operation is exposed to application code. The entity is also {@code @Immutable}, and on MySQL
- * the table is protected by BEFORE UPDATE / BEFORE DELETE triggers (see DataInitializer).
+ * the table is protected by BEFORE UPDATE / BEFORE DELETE triggers (Flyway migration V2).
  */
 @org.springframework.stereotype.Repository
 public interface PiiAuditLogRepository extends Repository<PiiAuditLog, Long> {

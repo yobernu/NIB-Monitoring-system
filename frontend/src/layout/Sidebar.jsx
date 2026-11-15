@@ -34,7 +34,7 @@ function NavItem({ to, label, icon: Icon, collapsed, badge, onNavigate, end }) {
           {badge > 0 && (
             <span
               className={cx(
-                'rounded-full bg-danger text-white text-[11px] font-semibold leading-none tabular',
+                'rounded-full bg-danger text-danger-fg text-[11px] font-semibold leading-none tabular',
                 collapsed ? 'absolute -top-1 -right-1 px-1.5 py-1' : 'px-2 py-1'
               )}
               aria-label={`${badge} unacknowledged`}

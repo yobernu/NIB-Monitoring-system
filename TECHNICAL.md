@@ -1,594 +1,323 @@
-# Technical Reference & Developer Guide
-## NiB International Bank Enterprise Log Monitoring & Transaction Correlation System
-**Document Identifier:** NIB-TECH-2026-V1.0  
-**Version:** 1.0.0  
-**Target Audience:** Backend Developers, Frontend Engineers, DevOps Engineers, Database Administrators  
-**Classification:** Internal Restricted — Nib International Bank (S.C.)  
+# Technical Reference
+## NiB Monitor — Log Monitoring & Transaction Correlation System
+
+| Property | Value |
+| :--- | :--- |
+| System version | 1.0.0 |
+| Status | Pre-production — pending UAT sign-off |
+| Audience | Developers, DBAs, integration and support engineers |
+| Scope | Stack, schema, ingestion and correlation algorithms, REST API, configuration, build |
+
+Design rationale is in [ARCHITECTURE.md](ARCHITECTURE.md); component design in [SDD.md](SDD.md); operations in [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ---
 
-## 1. Document Control & Reader Perspective
+## 1. Technology stack
 
-This Technical Reference provides low-level design details, database schemas, algorithm implementations, and API documentation for engineers building, extending, or maintaining **NiB Monitor**. 
-
-- For high-level business goals and requirements, consult [REQUIREMENTS.md](./REQUIREMENTS.md).
-- For subsystem boundaries, architectural patterns, and ADRs, consult [ARCHITECTURE.md](./ARCHITECTURE.md).
-- For end-user operational guides and troubleshooting, consult [USER_GUIDE.md](./USER_GUIDE.md).
+| Layer | Technology | Version |
+| :--- | :--- | :--- |
+| Runtime | Java (OpenJDK) | 21 |
+| Framework | Spring Boot (Web, Security, Data JPA, Validation, Mail, Cache, Actuator) | 3.3.4 |
+| Security | Spring Security / JJWT (HS384) / BCrypt cost 12 | 6.3.3 / 0.12.6 |
+| Persistence | Hibernate ORM / HikariCP | 6.5.3 / Boot-managed |
+| Schema migrations | Flyway (`flyway-core`, `flyway-mysql`) | 10.10.0 |
+| Database | MySQL (InnoDB, utf8mb4) | 8.0 |
+| Cache | Caffeine via Spring Cache | 3.1.8 |
+| Tests (backend) | JUnit 5, Spring Boot Test, MockMvc, H2 2.2 (MySQL mode), Awaitility, JaCoCo | |
+| UI | React, React Router, Vite, Tailwind CSS, Recharts, Axios, Lucide icons | 18.3 / 6.28 / 5.4 / 3.4 / 2.13 / 1.7 |
+| Tests (frontend) | Vitest, Testing Library, jsdom, ESLint 9 | 2.1 |
 
 ---
 
-## 2. Technology Stack & Runtime Matrix
+## 2. Repository layout
 
-| Layer | Component | Version | Description |
+```
+backend/
+  src/main/java/com/nibbank/monitor/
+    config/        security, cache, start-up provisioning, production safety checks
+    controller/    REST controllers and DTOs
+    entity/        JPA entities
+    repository/    Spring Data repositories (+ LogEntryRepositoryImpl: capped paging)
+    persistence/   LogSearch (search planner), FullTextFunctionContributor
+    security/      JWT filter/provider, login throttling, password policy
+    service/       ingestion, correlation, alerting, statistics, retention, assistant
+    service/ingestion/  chunk writer, ingestion jobs
+    service/parser/     log format parsers
+  src/main/resources/
+    application.yml, application-dev.yml, application-prod.yml
+    db/migration/mysql/   Flyway migrations (production)
+  src/test/resources/db/migration/h2/   H2 mirror of every migration (tests)
+frontend/src/
+  api/ auth/ layout/ pages/ components/ hooks/ state/ theme/
+deploy/   systemd, MySQL, backup, nginx, install script, node metrics agent
+docs/     UAT plan, security review, go-live runbook, operations
+```
+
+---
+
+## 3. Database schema
+
+The schema is owned by Flyway; Hibernate runs with `ddl-auto: validate` and refuses to start when entities and tables disagree.
+
+| Migration | Purpose |
+| :--- | :--- |
+| `V1__baseline.sql` | Schema as created before Flyway (13 tables) |
+| `V1_1__upgrade_pre_flyway_schema.sql` | Adds, only if missing, columns introduced after the first release (alerts `rule_key`, `incident_id`; servers metrics; users password/session columns, `deleted_at`) |
+| `V2__performance_ingestion_jobs_integrity.sql` | PII audit triggers, `id_generators`, `ingestion_jobs`, query indexes, FULLTEXT index |
+
+Databases that pre-date Flyway are baselined at V1 (`baseline-on-migrate`) and receive V1.1 and V2. Every MySQL migration has a same-named H2 mirror (`MigrationParityTest`).
+
+### 3.1 Tables
+
+**`logs`** — one parsed log line
+
+| Column | Type | Notes |
+| :--- | :--- | :--- |
+| `id` | bigint PK | Assigned from pooled blocks (`id_generators`), not AUTO_INCREMENT in practice |
+| `timestamp` | datetime(6) | Event time from the line (receipt time if absent) |
+| `log_level` | enum INFO/WARN/ERROR/CRITICAL | |
+| `server_name`, `server_ip`, `service_name` | varchar | Node attribution |
+| `transaction_id` | varchar(100) | Correlation key |
+| `phone_number`, `account_number`, `creditor_account`, `debtor_name`, `creditor_name` | varchar | Customer data — stored in clear for audited unmasking, masked in every response |
+| `sender_bank`, `receiver_bank`, `ips_message_id`, `execution_status`, `remarks`, `amount` (decimal 18,2), `currency`, `channel`, `response_code`, `hop_sequence` | | Parsed business fields |
+| `message`, `exception_details`, `raw_log` | TEXT | Clipped to 16,000 characters |
+| `is_online` | bit | Live ingestion (true) vs historical sample data |
+| `created_at` | datetime(6) | Insert time |
+
+Indexes: `idx_log_ts_level_server (timestamp, log_level, server_name)`, `idx_log_server_ts`, `idx_log_level_ts`, `idx_log_online_level_ts (is_online, log_level, timestamp)`, `idx_log_tx_id`, `idx_log_account`, `idx_log_phone`, FULLTEXT `ft_logs_message_service (message, service_name)` built without a stopword list.
+
+**`transaction_traces`** — one per transaction ID (unique `idx_tx_trace_id`, case-insensitive): channel, accounts, names, banks, IPS message ID, execution status, amount, currency, `status` (IN_PROGRESS / SUCCESS / FAILED), `start_time`, `end_time`, `total_latency_ms`, `hop_count`, `failure_reason`. Index `idx_tx_trace_status_start`.
+
+**`transaction_hops`** — FK `trace_id`; `hop_order`, `server_name`, `service_name`, `status`, `request_timestamp` (first line), `response_timestamp` (last line), `latency_ms`, `log_entry_id`, `error_message`.
+
+**`alerts`** — `title`, `description` (masked), `severity` (LOW/MEDIUM/HIGH/CRITICAL), `server_name`, `service_name`, `transaction_id`, `log_entry_id`, `acknowledged`, `acknowledged_by`, `acknowledged_at`, `email_dispatched`, `dispatch_error`, `rule_key` (e.g. `BURST:<node>`, `LATENCY:<txId>`, `NODE_STATUS:<node>`, `SILENCE:<node>`; null for per-line alerts), `incident_id`, `created_at`.
+
+**`incidents`** — `title`, `server_name`, `service_name`, `severity`, `status` (OPEN/INVESTIGATING/RESOLVED/CLOSED), `summary`, `occurrence_count`, `alert_id`, `transaction_id`, `investigation_notes`, `assigned_to`, `resolved_by`, `first_seen_at`, `last_seen_at`, `created_at`, `updated_at`, `resolved_at`.
+
+**`servers`** — `name` (unique), `display_name`, `ip_address`, `environment` (PRODUCTION/DR/UAT/TEST), `status` (ONLINE/DEGRADED/OFFLINE), `server_type`, `log_format`, `description`, `last_heartbeat`, `total_log_count`, `error_log_count`, `cpu_percent`, `memory_percent`, `disk_percent`, `metrics_updated_at`, `created_at`, `updated_at`.
+
+**`users`** — `username` (unique), `password` (BCrypt), `full_name`, `email`, `department`, `enabled`, `password_change_required`, `credentials_updated_at` (token revocation stamp), `last_login_at`, `deleted_at` (soft delete), `created_at`. **`roles`**, **`permissions`**, **`user_roles`**, **`role_permissions`** implement RBAC.
+
+**`pii_audit_logs`** — `operator_username`, `action`, `record_id`, `resource_type`, `masked_data`, `justification`, `client_ip`, `timestamp`. MySQL triggers `trg_pii_audit_no_update` and `trg_pii_audit_no_delete` reject changes (`SQLSTATE 45000`).
+
+**`system_configs`** — `config_key` (unique), `encrypted_value` (AES-256-GCM), `description`, `is_secret`, `updated_by`, `updated_at`.
+
+**`ingestion_jobs`** — `source` (UPLOAD/WATCHER), `status` (QUEUED/RUNNING/COMPLETED/FAILED), `file_name` (display only), `server_name`, `log_format`, `is_online`, `checksum_sha256`, `spool_path` (never exposed by the API), `total_bytes`, `processed_bytes`, `lines_read` (resume point), `ingested_count`, `filtered_count`, `skipped_count`, `error_message`, `created_by`, `created_at`, `started_at`, `finished_at`, `updated_at`.
+
+**`id_generators`** — `gen_name`, `next_val`: pooled key blocks of 500 for `logs`, `transaction_traces`, `transaction_hops`, `alerts` (`entity/IdBlocks.java`). Seeds are placed at least 1,001 above the existing maximum key.
+
+---
+
+## 4. Ingestion
+
+### 4.1 Parsers (`service/parser`)
+
+| Format | Parser | Line shape |
+| :--- | :--- | :--- |
+| `PIPE_DELIMITED` | `PipeDelimitedParser` | `TIMESTAMP \| LEVEL \| SERVER \| SERVICE \| TX_ID \| PHONE \| ACCOUNT \| AMOUNT \| MESSAGE [\| EXCEPTION]` (shorter infrastructure lines accepted) |
+| `XML_BRACKETED` | `XmlBracketedParser` | `[TIMESTAMP] [LEVEL] [SERVER] [SERVICE] <TransactionId>…</TransactionId><PhoneNumber>…` and other tags |
+| `STRUCTURED_TEXT` / `STANDARD` | `StandardLogParser` | `TIMESTAMP [LEVEL] SERVER SERVICE: message`; transaction, phone, account and amount extracted by pattern |
+
+`LogParserRegistry` tries the parsers that support the node's format; a line no parser accepts is skipped and counted as *skipped*.
+
+### 4.2 Pipeline (`LogIngestionService`)
+
+1. Read line by line (UTF-8, malformed bytes replaced); strip BOM and control characters.
+2. Blank lines are ignored; infrastructure noise is counted as *filtered*.
+3. Parse outside any transaction.
+4. Every 500 parsed lines (`nib.ingestion.chunk-size`), `IngestionChunkWriter.write` runs **one transaction** that:
+   - inserts the log rows (Hibernate JDBC batching, `rewriteBatchedStatements`, pooled keys → multi-row INSERTs);
+   - loads all traces of the chunk with their hops in one query and applies each line (`TransactionCorrelationService.correlateAll`);
+   - inserts one alert per ERROR (HIGH) / CRITICAL (CRITICAL) line, PII-masked;
+   - increments node counters atomically (`UPDATE … SET total = total + n`) and marks a node DEGRADED on a CRITICAL line;
+   - records the job's resume point (`lines_read`, `processed_bytes`) and counters.
+5. Transient errors (lock wait, deadlock, two writers creating the same trace) retry the chunk up to three times. A chunk that still fails is written line by line; a rejected line is skipped and counted, each line committing its own position.
+6. Between chunks the worker checks for interruption (shutdown): the job stays RUNNING and resumes after restart.
+
+### 4.3 Jobs (`IngestionJobService`)
+
+* **Upload:** the multipart stream is copied to `NIB_INGESTION_SPOOL_DIR/upload-<uuid>.part` (POSIX mode 600), SHA-256 computed, duplicates refused (same checksum and node, status QUEUED/RUNNING/COMPLETED → `409`), queue capacity checked (`503`), job saved QUEUED and handed to a single background worker (`nib.ingestion.workers`). The spool file is deleted when the job ends.
+* **Watcher:** see [docs/OPERATIONS.md](docs/OPERATIONS.md#5-ingestion-jobs). Runs synchronously on the watcher thread.
+* **Retry after failure:** a new job for a file whose previous job FAILED starts from that job's `lines_read`, so nothing is stored twice.
+* **Start-up recovery:** QUEUED/RUNNING uploads are re-queued; orphaned spool files are removed.
+
+### 4.4 Correlation and latency
+
+For each line with a transaction ID: find or create the trace (case-insensitive), enrich empty trace fields, add or extend the hop for (node, service) — a hop spans from its earliest to its latest line — and update the trace status (FAILED on ERROR/CRITICAL or `RJCT`; SUCCESS on `ACSC`/`SETTLED` or a terminal node). Then `recomputeTimings`:
+
+```
+hops ordered by request_timestamp (first line)
+hop[0].latency  = hop[0].last_line  - hop[0].first_line
+hop[i].latency  = hop[i].first_line - hop[i-1].first_line     (i > 0)
+trace.total     = max(last line of any hop) - hop[0].first_line
+```
+
+No default values or minimum floors are applied.
+
+---
+
+## 5. Search, paging and statistics
+
+### 5.1 Log search (`persistence/LogSearch`)
+
+| `searchIn` | Predicate | Index |
+| :--- | :--- | :--- |
+| `TEXT` | Words of ≥ 3 characters → `MATCH(message, service_name) AGAINST('+w1* +w2*' IN BOOLEAN MODE)` (max 8 words). No such word → escaped `LIKE '%term%'` on message and service. | FULLTEXT |
+| `TRANSACTION` | `transaction_id LIKE 'term%'` (escaped) | `idx_log_tx_id` |
+| `CUSTOMER` | `account_number IN (…) OR phone_number IN (…)`; phone variants `09…`, `+2519…`, `2519…` | `idx_log_account`, `idx_log_phone` |
+| `AUTO` (default) | One token containing a digit → transaction prefix OR exact customer value; otherwise `TEXT` | |
+
+Boolean-mode operators in user input are stripped. Look-ups that compare customer identifiers write `PII_LOOKUP` to the security audit log. On H2 the FULLTEXT predicate is emulated by the `FTS_MATCH` alias (tests only).
+
+### 5.2 Capped totals
+`GET /api/logs` returns an exact `totalItems` up to `nib.logs.count-cap` (10,000). Beyond it the count stops, `totalItems` = 10,000 and `totalCapped: true` (UI shows "10,000+").
+
+### 5.3 Statistics
+* `/api/logs/stats`: one `GROUP BY log_level, is_online` query; `/api/transactions/stats`: one `GROUP BY status` query plus average latency (24 h) and hop count.
+* Both statistics and both trend series are cached for `nib.cache.stats-ttl` (5 s), so the database computes each aggregate at most once per TTL however many consoles are open.
+* `/api/servers` reads the stored per-node counters (no per-node COUNT). `ServerStatsReconciler` re-bases them on the stored rows every 10 minutes.
+
+---
+
+## 6. REST API
+
+All endpoints are under `/api` and require `Authorization: Bearer <JWT>` except `POST /api/auth/login`. List endpoints accept `page` (≥ 0) and `size` (1–100). Errors share one body:
+
+```json
+{ "timestamp": "...", "status": 409, "code": "DUPLICATE_FILE", "error": "Conflict", "message": "...", "path": "/api/logs/upload" }
+```
+
+### 6.1 Authentication — `/api/auth`
+| Method | Path | Access | Purpose |
 | :--- | :--- | :--- | :--- |
-| **Runtime** | Java Development Kit (JDK) | 21.0.12.1 LTS | 64-bit LTS Runtime with modern virtual threads & pattern matching |
-| **Framework** | Spring Boot | 3.3.4 | Core enterprise microservices framework |
-| **Data Access** | Spring Data JPA / Hibernate | 6.5.3.Final | Relational mapping, CriteriaBuilder specifications |
-| **Connection Pool**| HikariCP | 5.1.0 | High-performance enterprise JDBC connection pooling |
-| **Security** | Spring Security / JJWT | 6.3.3 / 0.12.5 | Stateless JWT authentication, BCrypt password hashing |
-| **Database** | MySQL Server | 8.0+ | Exclusive relational persistence engine (Database: `niB_mOnitor`) |
-| **Frontend** | React | 18.3.1 | Declarative component UI library |
-| **Build Tool (FE)**| Vite | 5.4.21 | High-speed frontend bundler and asset pipeline |
-| **Styling** | Tailwind CSS | 3.4.17 | Utility-first CSS with custom Nib Bank luxury tokens |
-| **Icons** | Lucide React | 0.344.0 | Modern SVG icon set |
-| **HTTP Client** | Axios | 1.6.8 | Promise-based HTTP client with authorization interceptors |
+| POST | `/login` | public | `{username, password}` → `{token, tokenType, username, fullName, email, roles, permissions, passwordChangeRequired, features}`. 401 on bad credentials, 429 when locked out. |
+| GET | `/me` | authenticated | Current profile (re-read from the database) |
+| PUT | `/password` | authenticated | `{currentPassword, newPassword}`; revokes earlier tokens and returns a new one |
+| POST | `/logout` | authenticated | Revokes all tokens of the account |
+
+While `passwordChangeRequired` is true every other endpoint returns `403 PASSWORD_CHANGE_REQUIRED`.
+
+### 6.2 Logs and ingestion
+| Method | Path | Permission | Notes |
+| :--- | :--- | :--- | :--- |
+| GET | `/api/logs` | LOGS_VIEW | Filters `serverName`, `logLevel`, `isOnline`, `businessOnly`, `search` (≤ 200 chars), `searchIn`; `sortBy` ∈ timestamp, logLevel, serverName, serviceName, transactionId, id; `direction`. Returns `{logs, currentPage, totalItems, totalPages, totalCapped}` |
+| GET | `/api/logs/{id}` | LOGS_VIEW | Masked entry |
+| POST | `/api/logs/{id}/unmask` | PII_DECRYPT | `{justification}` 10–500 chars → clear values; audited |
+| GET | `/api/logs/export` | LOGS_EXPORT | Same filters; CSV attachment, headers `X-Export-Rows`, `X-Export-Truncated` |
+| GET | `/api/logs/stats` | LOGS_VIEW | Counters by level and mode, active alerts |
+| GET | `/api/logs/stats/timeseries?range=24h\|7d\|30d` | LOGS_VIEW | Zero-filled buckets per level |
+| POST | `/api/logs/upload` | SERVERS_MANAGE | multipart `file`, optional `serverName` → `202 {jobId, status, serverName, fileName, message, job}`; 400 / 409 `DUPLICATE_FILE` / 503 `INGESTION_QUEUE_FULL` |
+| POST | `/api/logs/simulate` | SERVERS_MANAGE | 404 unless simulation is enabled |
+| GET | `/api/ingestion/jobs?status=` | SERVERS_MANAGE | `{jobs, currentPage, totalItems, totalPages}` newest first |
+| GET | `/api/ingestion/jobs/{id}` | SERVERS_MANAGE | Job with `progressPercent`, counters, `durationMs` |
+
+### 6.3 Transactions — `/api/transactions` (LOGS_VIEW)
+| Method | Path | Notes |
+| :--- | :--- | :--- |
+| GET | `/` | `status`, `search`, sort → `{transactions, currentPage, totalItems, totalPages}` |
+| GET | `/{txId}` | Trace with hops (masked) |
+| GET | `/{txId}/logs` | Correlated log lines (masked) |
+| GET | `/stats`, `/stats/timeseries?range=` | Outcome counters and trend |
+
+### 6.4 Servers — `/api/servers`
+| Method | Path | Permission |
+| :--- | :--- | :--- |
+| GET | `/`, `/{name}`, `/{name}/stats` | LOGS_VIEW |
+| POST | `/{name}/status` `{status: ONLINE\|DEGRADED\|OFFLINE}` | SERVERS_MANAGE |
+| PUT | `/{name}/metrics` `{cpuPercent, memoryPercent, diskPercent}` (0–100) | SERVERS_MANAGE |
+| POST | `/` `{name, displayName, ipAddress, environment, serverType, logFormat, description}` | ADMIN |
+| PUT | `/{name}` (same fields except name) | ADMIN |
+| DELETE | `/{name}` — 409 while logs reference the node | ADMIN |
+
+Node names match `^[a-z0-9][a-z0-9-]{2,63}$` and cannot be renamed.
+
+### 6.5 Alerts and incidents (ALERTS_MANAGE)
+| Method | Path | Notes |
+| :--- | :--- | :--- |
+| GET | `/api/alerts` | `severity`, `acknowledged`, `search` → `{alerts, …, unacknowledgedCount}` |
+| GET | `/api/alerts/active` | Unacknowledged alerts |
+| POST | `/api/alerts/{id}/acknowledge` | |
+| POST | `/api/alerts/{id}/dispatch-email` | `{dispatched, message}`; false when disabled or failed |
+| GET | `/api/incidents` | `status`, `severity`, `server`, `search` |
+| GET | `/api/incidents/summary` | `{open, investigating, resolved, closed, critical, high}` |
+| GET | `/api/incidents/assignees` | Enabled users with ALERTS_MANAGE |
+| GET | `/api/incidents/{id}` | `{incident, relatedAlert, relatedTransaction, relatedLogs}` |
+| POST | `/api/incidents` | `{title?, serverName, serviceName?, severity?, summary, alertId?, transactionId?, assignedTo?, investigationNotes?}` → 201; 409 if the alert is already escalated |
+| PUT | `/api/incidents/{id}/status` | `{status}`; CLOSED is terminal (409) |
+| PUT | `/api/incidents/{id}/assign` | `{assignedTo: username \| null}` |
+| POST | `/api/incidents/{id}/notes` | `{note}` 1–2000 chars |
+
+### 6.6 Administration
+| Method | Path | Permission | Notes |
+| :--- | :--- | :--- | :--- |
+| GET/POST | `/api/users` | ADMIN | Create: `{username, password, fullName, email, department, roles}`; password policy enforced; account must change password at first login |
+| GET/PUT/DELETE | `/api/users/{id}` | ADMIN | Edit profile; delete = soft delete (self and last admin protected) |
+| PUT | `/api/users/{id}/status`, `/{id}/roles`, `/{id}/password` | ADMIN | Enable/disable, roles, reset password (revokes tokens, forces change) |
+| GET/POST | `/api/roles`, GET `/api/roles/permissions` | ADMIN | Role names `ROLE_[A-Z0-9_]{2,45}` |
+| PUT/DELETE | `/api/roles/{id}` | ADMIN | Built-in roles cannot be deleted; ROLE_ADMIN permissions are fixed; 409 while assigned |
+| GET | `/api/audit/pii` | PII_DECRYPT | `operator`, `recordId`, `from`, `to` (ISO dates) |
+| GET | `/api/admin/retention` | ADMIN | Policy and last run |
+| POST | `/api/admin/retention/run` | ADMIN | 409 when retention is disabled or already running |
+
+### 6.7 Assistant — `/api/chat` (CHAT_ACCESS)
+`POST {query}` (≤ 500 chars) → `{type, reply, data}`. Types: `GREETING`, `TRANSACTION_TRACE`, `TRACE_NOT_FOUND`, `SERVERS_STATUS`, `ERROR_LOGS`, `NO_ERRORS`, `ALERTS`, `NO_ALERTS`, `INCIDENTS`, `STATS_SUMMARY`, `CODE_EXPLANATION` (ISO 8583 response codes, ISO 20022 status and reason codes), `HELP`, `GENERIC_SEARCH`. Replies are PII-masked.
+
+### 6.8 Operational endpoints (no `/api` prefix)
+| Path | Access | Content |
+| :--- | :--- | :--- |
+| `/actuator/health` | public (status only); component details for administrators | db, diskSpace, logWatcher, ingestion |
+| `/actuator/health/liveness`, `/actuator/health/readiness` | public | Probes |
+| `/actuator/info` | public | Name, version |
+| `/swagger-ui.html`, `/v3/api-docs` | dev profile only | OpenAPI |
 
 ---
 
-## 3. Database Schema & Data Dictionary
+## 7. Configuration
 
-The MySQL database `niB_mOnitor` consists of 11 relational tables optimized for fast indexing, ACID compliance, and relational consistency.
+All settings live in `application.yml`; secrets and site values come from environment variables (full list in [docs/GO_LIVE_RUNBOOK.md](docs/GO_LIVE_RUNBOOK.md) and `deploy/systemd/nib-monitor.env.example`).
 
-### 3.1 Entity Relationship Diagram
+| Key | Default | Purpose |
+| :--- | :--- | :--- |
+| `spring.flyway.locations` | `classpath:db/migration/{vendor}` | Migrations |
+| `spring.jpa.hibernate.ddl-auto` | `validate` | Refused at start-up if set to anything else outside dev/test |
+| `spring.jpa.properties.hibernate.jdbc.batch_size` | 500 | Insert batching |
+| `spring.datasource.hikari.maximum-pool-size` / `minimum-idle` | 15 / 3 | |
+| `spring.servlet.multipart.max-file-size` | 50MB | |
+| `nib.security.jwt.expiration-ms` | 86400000 | 24 h |
+| `nib.security.login.*` | 5 per user, 50 per IP, 15 min window, 15 min lock | |
+| `nib.log.watcher.directories` | `./data/logs/watch/incoming` | `NIB_LOG_WATCHER_DIRS` |
+| `nib.log.watcher.interval-ms` / `min-file-age-ms` | 3000 / 2000 | |
+| `nib.ingestion.chunk-size` / `workers` / `max-queued-uploads` / `spool-dir` | 500 / 1 / 20 / `./data/spool` | |
+| `nib.logs.count-cap` | 10000 | Exact totals limit |
+| `nib.export.max-rows` | 10000 | CSV cap |
+| `nib.cache.stats-ttl` | 5s | Dashboard aggregates |
+| `nib.stats.reconcile-interval-ms` | 600000 | Node counter reconciliation |
+| `nib.alerts.rules.*` | enabled, 60 s interval, burst 5 / 60 s, latency 3500 ms, cooldown 15 min, silence 0 (off) | |
+| `nib.alerts.email.*` | disabled | SMTP via `spring.mail.*` (STARTTLS required) |
+| `nib.retention.*` | disabled; logs 180 d, traces 180 d, alerts 365 d, batch 5000, cron `0 30 2 * * *` | |
+| `nib.features.simulation-enabled` | false | |
 
-```mermaid
-erDiagram
-    users ||--o{ user_roles : has
-    roles ||--o{ user_roles : assigned_to
-    roles ||--o{ role_permissions : contains
-    permissions ||--o{ role_permissions : assigned_to
-
-    transaction_traces ||--o{ transaction_hops : contains
-    logs ||--o| transaction_hops : correlates_to
-    servers ||--o{ logs : emits
-
-    users ||--o{ pii_audit_logs : performs
-    alerts }o--|| servers : associated_with
-```
-
-### 3.2 Data Dictionary
-
-#### 3.2.1 Table: `logs`
-Stores parsed atomic log entries from all monitored banking nodes.
-```sql
-CREATE TABLE logs (
-    id BIGINT AUTO_INCREMENT PRIMARY KEY,
-    timestamp DATETIME(6) NOT NULL,
-    log_level VARCHAR(20) NOT NULL,           -- INFO, WARN, ERROR, CRITICAL
-    server_name VARCHAR(100) NOT NULL,        -- nib-superapp-srv01, nib-wso2-esb01, etc.
-    service_name VARCHAR(100),                -- AuthFilter, TransferMediator, CorePosting
-    transaction_id VARCHAR(100),              -- Financial reference (TX-NIB-...)
-    phone_number VARCHAR(50),                 -- Customer telephone (+2519...)
-    account_number VARCHAR(50),               -- Customer bank account (7000...)
-    amount DECIMAL(15,2),                     -- Transaction amount in ETB
-    currency VARCHAR(10) DEFAULT 'ETB',
-    message TEXT NOT NULL,                    -- Diagnostic log narrative
-    exception_details LONGTEXT,               -- Stack trace or error payload
-    source_file VARCHAR(255),                 -- Ingested file origin
-    is_online BOOLEAN NOT NULL DEFAULT TRUE,  -- TRUE = Real-time stream, FALSE = Historical archive
-    raw_log TEXT,                             -- Original unmodified log line
-    channel VARCHAR(50)                       -- SUPERAPP, USSD, INTERNET_BANKING
-);
-CREATE INDEX idx_logs_timestamp ON logs(timestamp);
-CREATE INDEX idx_logs_server_name ON logs(server_name);
-CREATE INDEX idx_logs_log_level ON logs(log_level);
-CREATE INDEX idx_logs_transaction_id ON logs(transaction_id);
-```
-
-#### 3.2.2 Table: `transaction_traces`
-Encapsulates correlated end-to-end customer financial journeys.
-```sql
-CREATE TABLE transaction_traces (
-    id BIGINT AUTO_INCREMENT PRIMARY KEY,
-    transaction_id VARCHAR(100) NOT NULL UNIQUE,
-    channel VARCHAR(50),
-    source_account VARCHAR(50),
-    phone_number VARCHAR(50),
-    amount DECIMAL(15,2),
-    currency VARCHAR(10) DEFAULT 'ETB',
-    status VARCHAR(30) NOT NULL,              -- IN_FLIGHT, SUCCESS, FAILED
-    start_time DATETIME(6) NOT NULL,
-    end_time DATETIME(6),
-    total_latency_ms BIGINT,
-    failure_reason TEXT
-);
-CREATE INDEX idx_trace_status ON transaction_traces(status);
-```
-
-#### 3.2.3 Table: `transaction_hops`
-Represents execution stages at individual banking server hops.
-```sql
-CREATE TABLE transaction_hops (
-    id BIGINT AUTO_INCREMENT PRIMARY KEY,
-    trace_id BIGINT NOT NULL,
-    hop_order INT NOT NULL,                   -- 1: SuperApp, 2: WSO2, 3: EthSwitch, 4: T24
-    server_name VARCHAR(100) NOT NULL,
-    service_name VARCHAR(100),
-    request_timestamp DATETIME(6),
-    response_timestamp DATETIME(6),
-    latency_ms BIGINT,
-    status VARCHAR(30) NOT NULL,              -- SUCCESS, FAILED, TIMEOUT
-    error_message TEXT,
-    log_entry_id BIGINT,
-    CONSTRAINT fk_hop_trace FOREIGN KEY (trace_id) REFERENCES transaction_traces(id) ON DELETE CASCADE
-);
-CREATE INDEX idx_hops_trace_id ON transaction_hops(trace_id);
-```
-
-#### 3.2.4 Table: `pii_audit_logs`
-Immutable compliance audit trail tracking all PII access and unmasking actions.
-```sql
-CREATE TABLE pii_audit_logs (
-    id BIGINT AUTO_INCREMENT PRIMARY KEY,
-    operator_username VARCHAR(100) NOT NULL,
-    action VARCHAR(50) NOT NULL,              -- UNMASK_CUSTOMER_PII
-    record_id BIGINT NOT NULL,
-    resource_type VARCHAR(50) NOT NULL,       -- LOG_ENTRY, TRANSACTION_TRACE
-    masked_data VARCHAR(255),                 -- Snapshot of masked info
-    justification TEXT NOT NULL,              -- Business reason submitted by operator
-    client_ip VARCHAR(50),                    -- Requesting network IP address
-    timestamp DATETIME(6) NOT NULL            -- Immutable audit timestamp
-);
-CREATE INDEX idx_pii_audit_operator ON pii_audit_logs(operator_username);
-CREATE INDEX idx_pii_audit_timestamp ON pii_audit_logs(timestamp);
-```
-
-#### 3.2.5 Tables: `users`, `roles`, `permissions` (RBAC)
-```sql
-CREATE TABLE permissions (
-    id BIGINT AUTO_INCREMENT PRIMARY KEY,
-    name VARCHAR(50) NOT NULL UNIQUE,         -- LOGS_VIEW, PII_DECRYPT, etc.
-    description VARCHAR(255)
-);
-
-CREATE TABLE roles (
-    id BIGINT AUTO_INCREMENT PRIMARY KEY,
-    name VARCHAR(50) NOT NULL UNIQUE,         -- ROLE_ADMIN, ROLE_OPERATOR, etc.
-    description VARCHAR(255)
-);
-
-CREATE TABLE role_permissions (
-    role_id BIGINT NOT NULL,
-    permission_id BIGINT NOT NULL,
-    PRIMARY KEY (role_id, permission_id),
-    CONSTRAINT fk_rp_role FOREIGN KEY (role_id) REFERENCES roles(id) ON DELETE CASCADE,
-    CONSTRAINT fk_rp_permission FOREIGN KEY (permission_id) REFERENCES permissions(id) ON DELETE CASCADE
-);
-
-CREATE TABLE users (
-    id BIGINT AUTO_INCREMENT PRIMARY KEY,
-    username VARCHAR(100) NOT NULL UNIQUE,
-    password VARCHAR(255) NOT NULL,           -- BCrypt hash
-    full_name VARCHAR(150) NOT NULL,
-    email VARCHAR(150),
-    department VARCHAR(100),
-    enabled BOOLEAN NOT NULL DEFAULT TRUE,
-    created_at DATETIME(6) NOT NULL
-);
-
-CREATE TABLE user_roles (
-    user_id BIGINT NOT NULL,
-    role_id BIGINT NOT NULL,
-    PRIMARY KEY (user_id, role_id),
-    CONSTRAINT fk_ur_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-    CONSTRAINT fk_ur_role FOREIGN KEY (role_id) REFERENCES roles(id) ON DELETE CASCADE
-);
-```
+Profiles: `dev` (local MySQL, demo personas, development secrets, simulation on), `test` (H2, Flyway H2 mirror), `prod` (secrets from environment, no demo data). `ProductionSafetyValidator` refuses to start a non-dev/test profile with development secrets, demo seeding, a schema-mutating `ddl-auto`, or `flyway.clean` enabled.
 
 ---
 
-## 4. Ingestion & Parser Implementation
+## 8. Build, test and package
 
-### 4.1 Parser Strategy Pattern
-Log ingestion utilizes the Strategy Pattern via `com.nibbank.monitor.service.parser.LogParser`:
+| Command | Result |
+| :--- | :--- |
+| `cd backend && mvn test` | Backend tests on H2 (built by the Flyway H2 mirror) |
+| `cd backend && mvn verify` | Tests plus the JaCoCo gate (≥ 70 % line coverage on the service layer); report `backend/target/site/jacoco/index.html` |
+| `cd backend && mvn clean package` | Builds the React UI (frontend-maven-plugin, Node downloaded into `backend/target/node`) and produces `backend/target/nib-monitor-1.0.0.jar` with the UI embedded |
+| `mvn clean package -Dfrontend.skip=true` | Backend only |
+| `mvn clean package -Dfrontend.nodeDownloadRoot=<mirror>` | Offline build servers with an internal Node mirror |
+| `cd frontend && npm test && npm run lint` | Frontend tests and lint |
+| `cd frontend && npm run dev` | Vite dev server (proxies `/api` to `:8080`) |
 
-```java
-public interface LogParser {
-    boolean canParse(String line);
-    ParsedLogResult parse(String rawLine, String fallbackServer);
-    String getFormatName();
-}
+MySQL-only test suites (opt-in, scratch schema only):
+
+```bash
+NIB_IT_MYSQL_URL='jdbc:mysql://localhost:3306/nib_it?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC' \
+  mvn test -Dtest=MySqlCompatibilityTest
+NIB_LOADTEST_MYSQL_URL='jdbc:mysql://localhost:3306/nib_load?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC' \
+  NIB_LOADTEST_LINES=1000000 mvn test -Dtest=IngestionLoadTest     # report: backend/target/load-test-report.md
 ```
-
-### 4.2 Parser Implementations & Regular Expressions
-
-#### 1. `PipeDelimitedParser` (`PIPE_DELIMITED`)
-Ingests Nib SuperApp API gateway logs.
-- **Pattern Matcher**:
-  ```java
-  // Format: TIMESTAMP | LEVEL | SERVER | SERVICE | TX_ID | PHONE | ACCOUNT | AMOUNT | MESSAGE [| EXCEPTION]
-  String[] parts = rawLine.split("\\|");
-  ```
-- **Field Mapping**:
-  - `parts[0]` -> `timestamp` (`yyyy-MM-dd HH:mm:ss.SSS`)
-  - `parts[1]` -> `logLevel` (`INFO`, `WARN`, `ERROR`, `CRITICAL`)
-  - `parts[2]` -> `serverName` (`nib-superapp-srv01`)
-  - `parts[3]` -> `serviceName` (`SuperAppChannelGateway`)
-  - `parts[4]` -> `transactionId`
-  - `parts[5]` -> `phoneNumber`
-  - `parts[6]` -> `accountNumber`
-  - `parts[7]` -> `amount`
-  - `parts[8]` -> `message`
-  - `parts[9]` (optional) -> `exceptionDetails`
-
-#### 2. `XmlBracketedParser` (`XML_BRACKETED`)
-Ingests WSO2 ESB and EthSwitch Gateway payloads containing XML structures.
-- **Pattern Matcher**:
-  ```java
-  Pattern HEADER_PATTERN = Pattern.compile(
-      "^\\[(.*?)\\]\\s+\\[(.*?)\\]\\s+\\[(.*?)\\]\\s+\\[(.*?)\\]\\s*(.*)$"
-  );
-  ```
-- **XML Tag Extraction**:
-  Extracts `<TransactionId>([^<]+)</TransactionId>`, `<SenderAccount>([^<]+)</SenderAccount>`, `<ReceiverAccount>([^<]+)</ReceiverAccount>`, `<Amount>([^<]+)</Amount>`, and `<ErrorMessage>([^<]+)</ErrorMessage>`.
-
-#### 3. `StandardLogParser` (`STANDARD` / `STRUCTURED_TEXT`)
-Ingests Temenos T24 core banking logs and general infrastructure output.
-- **Pattern Matcher**:
-  ```java
-  Pattern STANDARD_PATTERN = Pattern.compile(
-      "^(\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{3,6})?)\\s+(\\w+)\\s+\\[?(.*?)\\]?\\s+---\\s+\\[?(.*?)\\]?\\s+(.*?)\\s*:\\s*(.*)$"
-  );
-  ```
-
----
-
-## 5. Core Algorithms & Logic
-
-### 5.1 Multi-Hop Transaction Correlation Algorithm
-Implemented in `com.nibbank.monitor.service.TransactionCorrelationService`:
-
-```
-Algorithm CorrelateTransaction(LogEntry entry):
-1.  IF entry.transactionId IS NULL OR entry.transactionId IS BLANK THEN
-2.      RETURN NULL (Bypass non-transactional infrastructure log)
-3.  END IF
-4.
-5.  trace = traceRepository.findByTransactionId(entry.transactionId)
-6.  IF trace NOT EXISTS THEN
-7.      trace = NEW TransactionTrace(entry.transactionId, entry.channel, entry.timestamp)
-8.      traceRepository.saveAndFlush(trace)
-9.  END IF
-10.
-11. Update trace metadata: sourceAccount, phoneNumber, amount, currency if currently null
-12.
-13. hopOrder = DetermineHopOrder(entry.serverName):
-14.     superapp  -> 1
-15.     wso2      -> 2
-16.     ethswitch -> 3
-17.     t24       -> 4
-18.
-19. IF hop exists for (entry.serverName, entry.serviceName) THEN
-20.     Update hop.responseTimestamp = entry.timestamp
-21.     hop.latencyMs = Math.max(1, Duration(hop.requestTimestamp, hop.responseTimestamp).toMillis())
-22.     IF entry.logLevel IN (ERROR, CRITICAL) THEN
-23.         hop.status = "FAILED"
-24.         hop.errorMessage = entry.message
-25.     END IF
-26. ELSE
-27.     hop = NEW TransactionHop(trace, hopOrder, entry.serverName, entry.serviceName, entry.timestamp)
-28.     hop.status = (entry.logLevel IN (ERROR, CRITICAL)) ? "FAILED" : "SUCCESS"
-29.     trace.addHop(hop)
-30. END IF
-31.
-32. IF entry.logLevel IN (ERROR, CRITICAL) THEN
-33.     trace.status = "FAILED"
-34.     trace.failureReason = entry.message
-35. ELSE IF IsTerminalHop(entry.serverName) AND trace.status != "FAILED" THEN
-36.     trace.status = "SUCCESS"
-37. END IF
-38.
-39. trace.endTime = entry.timestamp
-40. trace.totalLatencyMs = Math.max(15, Duration(trace.startTime, trace.endTime).toMillis())
-41. RETURN traceRepository.saveAndFlush(trace)
-```
-
-### 5.2 AES-256-GCM Encryption Algorithm
-Implemented in `com.nibbank.monitor.service.EncryptionService`:
-- **Transformation**: `AES/GCM/NoPadding`
-- **Key Spec**: 256 bits (32 bytes) derived from `nib.security.aes.master-key`.
-- **Initialization Vector (IV)**: 96 bits (12 bytes) cryptographically random (`SecureRandom`) generated per encryption invocation.
-- **Authentication Tag Length**: 128 bits.
-- **Wire Format**: `Base64( IV [12 bytes] || CipherText [variable] || Tag [16 bytes] )`.
-
-### 5.3 Business-Only Log Filter Specification
-Implemented in `com.nibbank.monitor.controller.LogController`:
-
-```java
-Boolean filterBusinessOnly = (businessOnly != null && businessOnly) || (onlyTransactions != null && onlyTransactions);
-if (filterBusinessOnly) {
-    spec = spec.and((root, query, cb) -> cb.and(
-        cb.isNotNull(root.get("transactionId")),
-        cb.notEqual(cb.trim(root.get("transactionId")), ""),
-        cb.notEqual(cb.trim(root.get("transactionId")), "N/A")
-    ));
-}
-```
-*Rationale*: Using CriteriaBuilder predicates ensures SQL translation into:
-```sql
-WHERE logs.transaction_id IS NOT NULL 
-  AND TRIM(logs.transaction_id) != '' 
-  AND TRIM(logs.transaction_id) != 'N/A'
-```
-This isolates financial transfers from background infrastructure noise at the database index level.
-
----
-
-## 6. REST API Endpoint Reference
-
-All endpoints (except `/api/auth/login`) require the header:
-`Authorization: Bearer <JWT_TOKEN>`
-
-### 6.1 Authentication API (`/api/auth`)
-
-#### `POST /api/auth/login`
-- **Request Body**:
-  ```json
-  {
-    "username": "tiruwork",
-    "password": "NibAdmin2026!"
-  }
-  ```
-- **Response (200 OK)**:
-  ```json
-  {
-    "token": "eyJhbGciOiJIUzUxMiJ9...",
-    "type": "Bearer",
-    "username": "tiruwork",
-    "fullName": "Tiruwork",
-    "roles": ["ROLE_ADMIN"],
-    "permissions": ["LOGS_VIEW", "LOGS_EXPORT", "SERVERS_MANAGE", "PII_DECRYPT", "ALERTS_MANAGE", "CHAT_ACCESS"]
-  }
-  ```
-
----
-
-### 6.2 Logs & Ingestion API (`/api/logs`)
-
-#### `GET /api/logs`
-Paginated search and filter endpoint for server telemetry.
-- **Query Parameters**:
-  - `page` (int, default: 0)
-  - `size` (int, default: 25)
-  - `serverName` (string, optional: e.g., `nib-superapp-srv01`, `ALL`)
-  - `logLevel` (string, optional: `INFO`, `WARN`, `ERROR`, `CRITICAL`)
-  - `isOnline` (boolean, optional: `true` for live active, `false` for past history)
-  - `businessOnly` (boolean, optional: `true` to return only records with valid `transactionId`)
-  - `search` (string, optional: free-text search across message, service, TxID, account, phone)
-  - `sortBy` (string, default: `timestamp`)
-  - `direction` (string, default: `desc`)
-- **Response (200 OK)**:
-  ```json
-  {
-    "logs": [
-      {
-        "id": 1085963,
-        "timestamp": "2026-10-02T02:29:41",
-        "logLevel": "INFO",
-        "serverName": "nib-t24-core01",
-        "serviceName": "CorePosting",
-        "transactionId": "TX-LIVE-8693",
-        "phoneNumber": "+2519****0207",
-        "accountNumber": "7000****0207",
-        "amount": 750.00,
-        "currency": "ETB",
-        "message": "TX-LIVE-8693 Account 700084380207 debited 750.00 ETB ledger updated",
-        "isOnline": true
-      }
-    ],
-    "currentPage": 0,
-    "totalItems": 30,
-    "totalPages": 2
-  }
-  ```
-
-#### `POST /api/logs/upload`
-Accepts multipart files up to 50MB.
-- **Content-Type**: `multipart/form-data`
-- **Form Data**:
-  - `file`: Multipart binary
-  - `serverName`: `nib-superapp-srv01`
-  - `format`: `PIPE_DELIMITED`
-- **Response (200 OK)**:
-  ```json
-  {
-    "message": "Successfully ingested 1420 logs from 'superapp-batch.log'",
-    "count": 1420,
-    "server": "nib-superapp-srv01"
-  }
-  ```
-
-#### `POST /api/logs/{id}/unmask`
-Unmasks customer PII with mandatory justification logging.
-- **Path Variable**: `id` (Long, log entry ID)
-- **Request Body**:
-  ```json
-  {
-    "justification": "Customer dispute investigation Ref #44102"
-  }
-  ```
-- **Response (200 OK)**:
-  ```json
-  {
-    "phoneNumber": "+251911234567",
-    "unmaskedPhoneNumber": "+251911234567",
-    "accountNumber": "700084380207",
-    "unmaskedAccountNumber": "700084380207",
-    "transactionId": "TX-LIVE-8693",
-    "auditId": "14"
-  }
-  ```
-
----
-
-### 6.3 Transaction Correlation API (`/api/transactions`)
-
-#### `GET /api/transactions`
-Returns paginated list of correlated transactions.
-- **Query Parameters**: `page`, `size`, `status` (`SUCCESS`, `FAILED`, `IN_FLIGHT`), `search`.
-
-#### `GET /api/transactions/{txId}`
-Returns complete multi-hop trace including latency per hop.
-- **Response (200 OK)**:
-  ```json
-  {
-    "id": 412,
-    "transactionId": "TX-NIB-66001",
-    "channel": "SUPERAPP",
-    "sourceAccount": "700012345678",
-    "amount": 2500.00,
-    "currency": "ETB",
-    "status": "SUCCESS",
-    "totalLatencyMs": 142,
-    "hops": [
-      {
-        "hopOrder": 1,
-        "serverName": "nib-superapp-srv01",
-        "serviceName": "SuperAppChannelGateway",
-        "latencyMs": 28,
-        "status": "SUCCESS"
-      },
-      {
-        "hopOrder": 2,
-        "serverName": "nib-wso2-esb01",
-        "serviceName": "TransferMediator",
-        "latencyMs": 44,
-        "status": "SUCCESS"
-      },
-      {
-        "hopOrder": 3,
-        "serverName": "nib-ethswitch-gw01",
-        "serviceName": "EthSwitchClient",
-        "latencyMs": 35,
-        "status": "SUCCESS"
-      },
-      {
-        "hopOrder": 4,
-        "serverName": "nib-t24-core01",
-        "serviceName": "CorePosting",
-        "latencyMs": 35,
-        "status": "SUCCESS"
-      }
-    ]
-  }
-  ```
-
----
-
-### 6.4 Roles & Dynamic RBAC API (`/api/roles`)
-
-#### `GET /api/roles`
-Lists all registered roles and their permission lists.
-
-#### `GET /api/roles/permissions`
-Returns all assignable system permissions.
-
-#### `POST /api/roles`
-Creates a dynamic custom role.
-- **Request Body**:
-  ```json
-  {
-    "name": "FINANCIAL_CRIME_INVESTIGATOR",
-    "description": "Specialized role for AML compliance investigators",
-    "permissions": ["LOGS_VIEW", "PII_DECRYPT", "LOGS_EXPORT"]
-  }
-  ```
-- **Response (200 OK)**:
-  ```json
-  {
-    "id": 5,
-    "name": "ROLE_FINANCIAL_CRIME_INVESTIGATOR",
-    "description": "Specialized role for AML compliance investigators",
-    "permissions": ["LOGS_VIEW", "PII_DECRYPT", "LOGS_EXPORT"]
-  }
-  ```
-
----
-
-## 7. Configuration Reference (`application.yml`)
-
-```yaml
-server:
-  port: 8080
-  servlet:
-    context-path: /
-
-spring:
-  application:
-    name: nib-monitor
-  servlet:
-    multipart:
-      enabled: true
-      max-file-size: 50MB
-      max-request-size: 50MB
-  datasource:
-    url: jdbc:mysql://localhost:3306/niB_mOnitor?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
-    username: root
-    password: root
-    driver-class-name: com.mysql.cj.jdbc.Driver
-    hikari:
-      pool-name: NibBankHikariPool
-      maximum-pool-size: 15
-      minimum-idle: 3
-  jpa:
-    open-in-view: false
-    database-platform: org.hibernate.dialect.MySQLDialect
-    hibernate:
-      ddl-auto: update
-    properties:
-      hibernate:
-        format_sql: true
-
-nib:
-  security:
-    jwt:
-      secret: 404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970
-      expiration-ms: 86400000
-    aes:
-      master-key: 6e69622d62616e6b2d7365637572652d6b65792d323032362d61657332353621
-  log:
-    watcher:
-      directory: ./logs/incoming
-      interval-ms: 3000
-```
-
----
-
-## 8. Build, Packaging & Deployment Procedures
-
-### 8.1 Prerequisites
-- **Java 21 JDK**: Installed at `C:\Program Files\Java\jdk-21.0.12.1`
-- **Node.js**: v18.0.0+ and npm v9+
-- **Apache Maven**: 3.8+
-- **MySQL**: 8.0+ running on port 3306 with schema `niB_mOnitor`
-
-### 8.2 Build Commands (PowerShell)
-
-```powershell
-# 1. Build Frontend Production Bundle
-cd c:\Users\selam\Desktop\NiBmOnitor\frontend
-npm run build
-
-# 2. Stage Frontend Artifacts into Spring Boot Static Resources
-Copy-Item -Recurse -Force 'c:\Users\selam\Desktop\NiBmOnitor\frontend\dist\*' 'c:\Users\selam\Desktop\NiBmOnitor\backend\src\main\resources\static\'
-
-# 3. Compile and Package Executable Spring Boot JAR
-cd c:\Users\selam\Desktop\NiBmOnitor\backend
-$env:JAVA_HOME = 'C:\Program Files\Java\jdk-21.0.12.1'
-$env:PATH = 'C:\Program Files\Java\jdk-21.0.12.1\bin;' + $env:PATH
-mvn clean package -DskipTests
-
-# 4. Execute Application JAR
-& "C:\Program Files\Java\jdk-21.0.12.1\bin\java.exe" -jar target\nib-monitor-1.0.0.jar
-```
-Application will be live and serving both REST APIs and UI at **`http://localhost:8080/`**.

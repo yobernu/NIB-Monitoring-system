@@ -3,7 +3,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import OverviewPage from './OverviewPage';
-import { logsApi, transactionsApi } from '../api/client';
+import { logsApi, transactionsApi, ingestionApi } from '../api/client';
 import { renderWithProviders, PERSONAS } from '../test/utils';
 
 const telemetry = vi.hoisted(() => ({ value: null }));
@@ -18,6 +18,7 @@ vi.mock('../layout/AppLayout', () => ({ useWorkspace: () => workspace }));
 vi.mock('../api/client', async (importOriginal) => ({
   ...(await importOriginal()),
   logsApi: { getTimeseries: vi.fn(), getLogs: vi.fn(), uploadLogFile: vi.fn() },
+  ingestionApi: { getJob: vi.fn(), listJobs: vi.fn() },
   transactionsApi: { getTimeseries: vi.fn() },
 }));
 
@@ -74,6 +75,7 @@ beforeEach(() => {
     },
   });
   logsApi.uploadLogFile.mockReset();
+  ingestionApi.getJob.mockReset();
   workspace.openTrace.mockReset();
 });
 
@@ -125,12 +127,31 @@ describe('OverviewPage — trend charts', () => {
     expect(await screen.findByText('No activity in this range')).toBeInTheDocument();
   });
 
-  it('keeps working when the trend endpoint fails', async () => {
+  it('a failed trend shows an error with Retry while the rest of the page keeps working', async () => {
+    const user = userEvent.setup();
     logsApi.getTimeseries.mockImplementation(async () => {
-      throw new Error('boom');
+      throw { response: { status: 500, data: { message: 'Aggregation failed' } } };
     });
     render();
-    expect(await screen.findByText('No activity in this range')).toBeInTheDocument();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('The log volume trend could not be loaded');
+    expect(alert).toHaveTextContent('Aggregation failed');
+    expect(kpi('kpi-total-logs')).toHaveTextContent('1,234');
+
+    logsApi.getTimeseries.mockReset().mockResolvedValue(logPoints([3, 4]));
+    await user.click(within(alert).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('table', { name: 'Log events per hour' })).toBeInTheDocument();
+    expect(screen.queryByText('The log volume trend could not be loaded')).not.toBeInTheDocument();
+  });
+
+  it('dashboard statistics that fail to load are reported with Retry (refreshes all telemetry)', async () => {
+    const user = userEvent.setup();
+    telemetry.value = { ...baseTelemetry(), stats: null, txStats: null, servers: [], statsError: 'Statistics could not be loaded.' };
+    render();
+    const alert = (await screen.findAllByRole('alert')).find((a) => a.textContent.includes('Dashboard data could not be loaded'));
+    expect(alert).toHaveTextContent('Statistics could not be loaded.');
+    await user.click(within(alert).getByRole('button', { name: 'Retry' }));
+    expect(telemetry.value.refreshAll).toHaveBeenCalled();
   });
 
   it('switching the range re-requests both series with that range', async () => {
@@ -182,8 +203,11 @@ describe('OverviewPage — upload (SERVERS_MANAGE)', () => {
     await screen.findByText('TX-NIB-1');
   });
 
-  it('operator uploads a file to an explicitly chosen node', async () => {
-    logsApi.uploadLogFile.mockResolvedValue({ data: { message: 'Successfully parsed & ingested 3 log entries for server nib-t24-core01', logCount: 3 } });
+  it('operator uploads a file to an explicitly chosen node and follows the queued job to completion', async () => {
+    logsApi.uploadLogFile.mockResolvedValue({ status: 202, data: { jobId: 3, status: 'QUEUED', serverName: 'nib-t24-core01', fileName: 't24.log', message: 'Queued' } });
+    ingestionApi.getJob.mockResolvedValue({
+      data: { id: 3, source: 'UPLOAD', fileName: 't24.log', serverName: 'nib-t24-core01', status: 'COMPLETED', progressPercent: 100, ingestedCount: 3, skippedCount: 0, durationMs: 40 },
+    });
     const user = userEvent.setup();
     render();
     await user.click(screen.getByRole('button', { name: /upload log/i }));
@@ -200,8 +224,11 @@ describe('OverviewPage — upload (SERVERS_MANAGE)', () => {
     await user.click(submit);
 
     await waitFor(() => expect(logsApi.uploadLogFile).toHaveBeenCalledWith(file, 'nib-t24-core01'));
-    expect(await screen.findByText(/ingested 3 log entries/)).toBeInTheDocument();
+    // The job is polled (1 s) until it completes; then telemetry is refreshed
+    expect(await screen.findByText('t24.log: ingested 3 log entries into nib-t24-core01.', {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(ingestionApi.getJob).toHaveBeenCalledWith(3);
     expect(telemetry.value.refreshAll).toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Upload log file' })).not.toBeInTheDocument());
   });
 

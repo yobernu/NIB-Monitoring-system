@@ -10,7 +10,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 /** FR-7.3: synthetic data injection is off unless explicitly enabled (production default). */
 @TestPropertySource(properties = {
     "nib.features.simulation-enabled=false",
-    "spring.datasource.url=jdbc:h2:mem:nosim;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;NON_KEYWORDS=TIMESTAMP,USER,VALUE"
+    "spring.datasource.url=jdbc:h2:mem:nosim;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;IGNORECASE=TRUE;NON_KEYWORDS=TIMESTAMP,USER,VALUE"
 })
 class SimulationDisabledTest extends AbstractIntegrationTest {
 

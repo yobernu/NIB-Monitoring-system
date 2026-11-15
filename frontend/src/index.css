@@ -7,7 +7,8 @@
 /*
  * Nib Bank design tokens. Values are "R G B" channels so Tailwind can apply opacity
  * (e.g. bg-primary/10). Brand: Nib Brown (primary, CTAs) and Nib Gold (accent).
- * All foreground/background pairs meet WCAG 2.1 AA.
+ * Every text/background pair used by the UI meets WCAG 2.1 AA (4.5:1) in both themes,
+ * including `subtle` on every surface; src/test/contrast.test.js enforces it.
  */
 @layer base {
   :root {
@@ -19,8 +20,9 @@
     --line-strong: 214 211 206;
     --fg: 28 25 23;
     --muted: 107 101 96;
-    --subtle: 148 142 136;
+    --subtle: 114 108 102;         /* 4.75:1 on the lightest surface (was 148 142 136, 2.97:1) */
     --shadow: 28 25 23;
+    --brand: 107 52 16;            /* fixed Nib Brown for brand panels (same in both themes) */
 
     --primary: 107 52 16;          /* #6B3410 Nib Brown */
     --primary-hover: 90 43 13;     /* #5A2B0D */
@@ -38,6 +40,7 @@
     --warning: 194 65 12;
     --warning-soft: 255 241 232;
     --danger: 200 30 30;
+    --danger-fg: 255 255 255;
     --danger-soft: 254 240 240;
     --info: 37 99 235;
     --info-soft: 239 246 255;
@@ -54,13 +57,16 @@
     --line-strong: 64 60 56;
     --fg: 245 243 240;
     --muted: 168 162 158;
-    --subtle: 120 113 108;
+    --subtle: 157 150 144;         /* 4.66:1 on the lightest dark surface (was 120 113 108, 3.38:1) */
     --shadow: 0 0 0;
+    --brand: 107 52 16;
 
-    --primary: 181 104 46;         /* #B5682E brown lifted for dark surfaces */
-    --primary-hover: 199 121 60;
-    --primary-active: 160 90 38;
-    --primary-fg: 255 255 255;
+    /* Brown lifted for dark surfaces: text-primary 5.0:1 on every dark surface, dark text on it 6.8:1
+       (was 181 104 46 with white text: 3.85:1 / 4.21:1) */
+    --primary: 214 141 80;
+    --primary-hover: 226 156 96;
+    --primary-active: 196 125 66;
+    --primary-fg: 28 18 8;
     --primary-soft: 42 30 22;
     --primary-soft-strong: 61 42 28;
 
@@ -73,6 +79,7 @@
     --warning: 251 146 60;
     --warning-soft: 56 32 16;
     --danger: 248 113 113;
+    --danger-fg: 40 10 10;         /* 6.7:1 on danger (white was 2.77:1) */
     --danger-soft: 60 22 22;
     --info: 96 165 250;
     --info-soft: 20 34 58;

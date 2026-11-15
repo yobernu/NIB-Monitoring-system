@@ -1,31 +1,48 @@
 package com.nibbank.monitor.service;
 
-import com.nibbank.monitor.entity.*;
-import com.nibbank.monitor.repository.AlertEventRepository;
-import com.nibbank.monitor.repository.LogEntryRepository;
+import com.nibbank.monitor.entity.LogEntry;
+import com.nibbank.monitor.entity.ServerNode;
 import com.nibbank.monitor.repository.ServerNodeRepository;
+import com.nibbank.monitor.service.ingestion.ChunkProgress;
+import com.nibbank.monitor.service.ingestion.IngestionChunkWriter;
+import com.nibbank.monitor.service.ingestion.PreparedLine;
 import com.nibbank.monitor.service.parser.LogParserRegistry;
 import com.nibbank.monitor.service.parser.ParsedLogResult;
+import com.nibbank.monitor.util.LogSanitizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.multipart.MultipartFile;
 
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
+/**
+ * Log ingestion pipeline (FR-1, NFR-2.1).
+ * <p>
+ * Lines are sanitised, noise-filtered and parsed outside any transaction, then written in chunks of
+ * {@code nib.ingestion.chunk-size} lines, one transaction per chunk ({@link IngestionChunkWriter}). Tracked
+ * jobs record their resume point in the same transaction, so a restarted job continues exactly after the
+ * last committed chunk.
+ * <p>
+ * Failure handling: transient database errors (lock waits, deadlocks, two writers creating the same
+ * transaction trace) retry the chunk; a chunk that still fails is written line by line so that one bad
+ * line is skipped instead of the whole batch (NFR-3.3).
+ */
 @Service
 public class LogIngestionService {
 
     private static final Logger log = LoggerFactory.getLogger(LogIngestionService.class);
-
     /**
      * Structural SQL detection (upper-cased input):
      * SELECT followed by a column list token (quoted/bracketed/qualified identifier, *, TOP/DISTINCT, aggregate),
@@ -40,25 +57,32 @@ public class LogIngestionService {
     /** Control characters other than TAB; stripped to keep stored log text printable and log-injection safe. */
     private static final java.util.regex.Pattern CONTROL_CHARS = java.util.regex.Pattern.compile("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]");
 
-    private final LogParserRegistry parserRegistry;
-    private final LogEntryRepository logEntryRepository;
-    private final ServerNodeRepository serverNodeRepository;
-    private final TransactionCorrelationService correlationService;
-    private final AlertEventRepository alertEventRepository;
+    private static final int MAX_ATTEMPTS = 3;
 
-    @Value("${nib.log.ingestion.directory:./data/logs}")
-    private String logDirectoryPath;
+    private final LogParserRegistry parserRegistry;
+    private final IngestionChunkWriter chunkWriter;
+    private final ServerNodeRepository serverNodeRepository;
+    private final int chunkSize;
 
     public LogIngestionService(LogParserRegistry parserRegistry,
-                               LogEntryRepository logEntryRepository,
+                               IngestionChunkWriter chunkWriter,
                                ServerNodeRepository serverNodeRepository,
-                               TransactionCorrelationService correlationService,
-                               AlertEventRepository alertEventRepository) {
+                               @Value("${nib.ingestion.chunk-size:500}") int chunkSize) {
         this.parserRegistry = parserRegistry;
-        this.logEntryRepository = logEntryRepository;
+        this.chunkWriter = chunkWriter;
         this.serverNodeRepository = serverNodeRepository;
-        this.correlationService = correlationService;
-        this.alertEventRepository = alertEventRepository;
+        this.chunkSize = Math.max(1, chunkSize);
+    }
+
+    /** Outcome counters of a streamed ingestion; positions are absolute within the source. */
+    public record Result(long linesRead, long processedBytes, long ingested, long filtered, long skipped) {
+    }
+
+    /** Thrown between chunks when the worker thread is interrupted (shutdown); the job stays resumable. */
+    public static class IngestionInterruptedException extends RuntimeException {
+        public IngestionInterruptedException() {
+            super("Ingestion interrupted");
+        }
     }
 
     public static boolean isInfrastructureNoise(String logLine) {
@@ -213,122 +237,98 @@ public class LogIngestionService {
         return CONTROL_CHARS.matcher(cleaned).replaceAll("");
     }
 
+    /** Ingests one line in its own transaction (live simulation, tests). Returns null for blank/noise/unparseable lines. */
     public LogEntry ingestLogLine(String rawLine, String serverFormat, String serverNameFallback, boolean isOnline) {
         String logLine = sanitizeLine(rawLine);
-        if (logLine == null || logLine.isBlank()) {
+        if (logLine == null || logLine.isBlank() || isInfrastructureNoise(logLine)) {
             return null;
         }
-
-        // Filter infrastructure noise outside transaction to avoid overhead
-        if (isInfrastructureNoise(logLine)) {
+        PreparedLine prepared = parse(logLine, serverFormat, serverNameFallback, 1, 0);
+        if (prepared == null) {
             return null;
         }
-
-        return doIngestLogLine(logLine, serverFormat, serverNameFallback, isOnline);
+        List<LogEntry> saved = writeWithRetry(List.of(prepared), isOnline, ChunkProgress.untracked());
+        return saved.isEmpty() ? null : saved.get(0);
     }
 
-    @Transactional
-    private LogEntry doIngestLogLine(String logLine, String serverFormat, String serverNameFallback, boolean isOnline) {
-        ParsedLogResult parsed = parserRegistry.parseLogLine(logLine, serverFormat, serverNameFallback);
-        if (parsed == null) {
-            log.debug("Unparseable log line skipped: {}", com.nibbank.monitor.util.LogSanitizer.clean(logLine));
-            return null;
+    /**
+     * Streams {@code reader} in chunks.
+     *
+     * @param jobId       job whose progress is committed with every chunk, or null (untracked)
+     * @param resumeLines lines already committed by an earlier run of the same job (skipped here)
+     * @param resumeBytes bytes corresponding to {@code resumeLines}
+     */
+    public Result ingest(BufferedReader reader, String serverFormat, String serverName, boolean isOnline,
+                         Long jobId, long resumeLines, long resumeBytes) throws IOException {
+        long lineNo = 0;
+        String line;
+        while (lineNo < resumeLines && reader.readLine() != null) {
+            lineNo++;
         }
+        long bytes = resumeBytes;
+        long committedLine = lineNo;
+        long ingested = 0;
+        long filtered = 0;
+        long skipped = 0;
+        long pendingFiltered = 0;
+        long pendingSkipped = 0;
+        List<PreparedLine> buffer = new ArrayList<>(chunkSize);
 
-        LogEntry entry = new LogEntry();
-        // Explicitly set ID to null so Hibernate relies on database IDENTITY auto-increment
-        entry.setId(null);
-        entry.setTimestamp(parsed.getTimestamp() != null ? parsed.getTimestamp() : LocalDateTime.now());
-        entry.setLogLevel(parsed.getLogLevel() != null ? parsed.getLogLevel() : LogLevel.INFO);
-        entry.setServerName(parsed.getServerName() != null ? parsed.getServerName() : serverNameFallback);
-        entry.setServerIp(parsed.getServerIp());
-        entry.setServiceName(parsed.getServiceName() != null ? parsed.getServiceName() : "GeneralService");
-        entry.setMessage(parsed.getMessage());
-        entry.setExceptionDetails(parsed.getExceptionDetails());
-        entry.setRawLog(parsed.getRawLog() != null ? parsed.getRawLog() : logLine);
-        entry.setTransactionId(parsed.getTransactionId());
-        entry.setPhoneNumber(parsed.getPhoneNumber());
-        entry.setAccountNumber(parsed.getAccountNumber());
-        entry.setCreditorAccount(parsed.getCreditorAccount());
-        entry.setDebtorName(parsed.getDebtorName());
-        entry.setCreditorName(parsed.getCreditorName());
-        entry.setSenderBank(parsed.getSenderBank());
-        entry.setReceiverBank(parsed.getReceiverBank());
-        entry.setIpsMessageId(parsed.getIpsMessageId());
-        entry.setExecutionStatus(parsed.getExecutionStatus());
-        entry.setRemarks(parsed.getRemarks());
-        entry.setAmount(parsed.getAmount());
-        entry.setCurrency(parsed.getCurrency());
-        entry.setChannel(parsed.getChannel());
-        entry.setResponseCode(parsed.getResponseCode());
-        entry.setHopSequence(parsed.getHopSequence());
-        entry.setIsOnline(isOnline);
-
-        // Save and flush log entry to guarantee primary key assignment by database sequence/auto-increment
-        LogEntry savedEntry = logEntryRepository.saveAndFlush(entry);
-
-        // Update Server Node Statistics
-        updateServerMetrics(savedEntry.getServerName(), savedEntry.getLogLevel());
-
-        // Perform Multi-Hop Transaction Correlation if transaction ID is present
-        if (savedEntry.getTransactionId() != null && !savedEntry.getTransactionId().isBlank()) {
-            try {
-                correlationService.correlate(savedEntry);
-            } catch (Exception ex) {
-                log.warn("Non-fatal: could not correlate transaction {}: {}", savedEntry.getTransactionId(), ex.getMessage());
+        while ((line = reader.readLine()) != null) {
+            lineNo++;
+            bytes += utf8Length(line) + 1;
+            String clean = sanitizeLine(line);
+            if (clean == null || clean.isBlank()) {
+                // blank lines are neither stored nor counted
+            } else if (isInfrastructureNoise(clean)) {
+                pendingFiltered++;
+            } else {
+                PreparedLine prepared = parse(clean, serverFormat, serverName, lineNo, bytes);
+                if (prepared == null) {
+                    pendingSkipped++;
+                } else {
+                    buffer.add(prepared);
+                }
+            }
+            // Flush full chunks; also bound the uncommitted span when a file is mostly noise
+            if (buffer.size() >= chunkSize || lineNo - committedLine >= 20L * chunkSize) {
+                long[] r = flush(buffer, isOnline, jobId, lineNo, bytes, pendingFiltered, pendingSkipped);
+                ingested += r[0];
+                filtered += r[1];
+                skipped += r[2];
+                buffer.clear();
+                pendingFiltered = 0;
+                pendingSkipped = 0;
+                committedLine = lineNo;
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new IngestionInterruptedException();
+                }
             }
         }
-
-        // Trigger Alert if Critical or Error
-        if (savedEntry.getLogLevel() == LogLevel.CRITICAL || savedEntry.getLogLevel() == LogLevel.ERROR) {
-            try {
-                triggerAlertForLog(savedEntry);
-            } catch (Exception ex) {
-                log.warn("Non-fatal: could not trigger alert for log entry {}: {}", savedEntry.getId(), ex.getMessage());
-            }
+        if (!buffer.isEmpty() || lineNo > committedLine) {
+            long[] r = flush(buffer, isOnline, jobId, lineNo, bytes, pendingFiltered, pendingSkipped);
+            ingested += r[0];
+            filtered += r[1];
+            skipped += r[2];
         }
-
-        return savedEntry;
+        return new Result(lineNo, bytes, ingested, filtered, skipped);
     }
 
-    private void updateServerMetrics(String serverName, LogLevel level) {
-        if (serverName == null) return;
-        Optional<ServerNode> nodeOpt = serverNodeRepository.findByName(serverName);
-        if (nodeOpt.isPresent()) {
-            ServerNode node = nodeOpt.get();
-            node.setTotalLogCount((node.getTotalLogCount() == null ? 0 : node.getTotalLogCount()) + 1);
-            if (level == LogLevel.ERROR || level == LogLevel.CRITICAL) {
-                node.setErrorLogCount((node.getErrorLogCount() == null ? 0 : node.getErrorLogCount()) + 1);
-                node.setStatus(level == LogLevel.CRITICAL ? "DEGRADED" : node.getStatus());
-            }
-            node.setLastHeartbeat(LocalDateTime.now());
-            serverNodeRepository.save(node);
+    /** Untracked ingestion of a local file (development sample data). Returns the number of stored lines. */
+    public int ingestFile(File file, String serverFormat, String serverName, boolean isOnline) {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
+            return (int) ingest(reader, serverFormat, serverName, isOnline, null, 0, 0).ingested();
+        } catch (IOException e) {
+            log.error("Failed to ingest file: {}", LogSanitizer.clean(file.getAbsolutePath()), e);
+            return 0;
         }
     }
 
-    private void triggerAlertForLog(LogEntry logEntry) {
-        AlertSeverity severity = logEntry.getLogLevel() == LogLevel.CRITICAL ? AlertSeverity.CRITICAL : AlertSeverity.HIGH;
-        String title = String.format("[%s Alert] %s on %s", severity, logEntry.getServiceName(), logEntry.getServerName());
-        String desc = logEntry.getMessage();
-        if (logEntry.getExceptionDetails() != null) {
-            desc += "\nException: " + logEntry.getExceptionDetails();
-        }
-        // Alerts are e-mailed and shown to every operator: never persist customer PII in them
-        desc = com.nibbank.monitor.util.PiiMasker.maskText(desc);
-
-        AlertEvent alert = new AlertEvent(title, desc, severity, logEntry.getServerName(),
-            logEntry.getServiceName(), logEntry.getTransactionId(), logEntry.getId());
-        alert.setId(null);
-
-        alertEventRepository.saveAndFlush(alert);
-    }
-
-    @Transactional
+    /** Development sample data: per-server sub-folders (format from the registered node) or a flat folder. */
     public int ingestDirectory(File directory, boolean isOnline) {
         if (!directory.exists() || !directory.isDirectory()) {
             return 0;
         }
-
         int count = 0;
         File[] serverDirs = directory.listFiles(f -> f.isDirectory() && !f.getName().equalsIgnoreCase("watch") && !f.getName().equalsIgnoreCase("processed"));
         if (serverDirs != null && serverDirs.length > 0) {
@@ -336,7 +336,6 @@ public class LogIngestionService {
                 String serverName = sDir.getName();
                 Optional<ServerNode> nodeOpt = serverNodeRepository.findByName(serverName);
                 String format = nodeOpt.map(ServerNode::getLogFormat).orElse("STANDARD");
-
                 File[] logFiles = sDir.listFiles((dir, name) -> name.endsWith(".log") || name.endsWith(".txt"));
                 if (logFiles != null) {
                     for (File logFile : logFiles) {
@@ -345,7 +344,6 @@ public class LogIngestionService {
                 }
             }
         } else {
-            // Flat directory
             File[] files = directory.listFiles((dir, name) -> name.endsWith(".log") || name.endsWith(".txt"));
             if (files != null) {
                 for (File file : files) {
@@ -353,67 +351,102 @@ public class LogIngestionService {
                 }
             }
         }
-
         log.info("Completed directory ingestion: {} logs processed.", count);
         return count;
     }
 
-    public int ingestFile(File file, String serverFormat, String serverName, boolean isOnline) {
-        int count = 0;
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (!line.isBlank()) {
-                    try {
-                        LogEntry saved = ingestLogLine(line, serverFormat, serverName, isOnline);
-                        if (saved != null) {
-                            count++;
-                        }
-                    } catch (Exception ex) {
-                        log.warn("Skipping problematic line in file '{}': {} - Reason: {}", file.getName(), line, ex.getMessage());
-                    }
-                }
+    // ------------------------------------------------------------------ internals
+
+    private PreparedLine parse(String logLine, String serverFormat, String serverNameFallback, long lineNo, long byteOffset) {
+        try {
+            ParsedLogResult parsed = parserRegistry.parseLogLine(logLine, serverFormat, serverNameFallback);
+            if (parsed == null) {
+                log.debug("Unparseable log line skipped: {}", LogSanitizer.clean(logLine));
+                return null;
             }
-        } catch (Exception e) {
-            log.error("Failed to ingest file: {}", file.getAbsolutePath(), e);
+            return new PreparedLine(parsed, logLine, serverNameFallback, LocalDateTime.now(), lineNo, byteOffset);
+        } catch (RuntimeException ex) {
+            log.warn("Skipping line {} that could not be parsed: {}", lineNo, LogSanitizer.clean(ex.getMessage()));
+            return null;
         }
-        return count;
     }
 
-    public int ingestMultipartFile(MultipartFile file, String targetServerName, boolean isOnline) {
-        if (file == null || file.isEmpty()) {
-            return 0;
+    /** @return {ingested, filtered, skipped} actually recorded */
+    private long[] flush(List<PreparedLine> buffer, boolean isOnline, Long jobId, long lineNo, long bytes,
+                         long filtered, long skipped) {
+        try {
+            writeWithRetry(buffer, isOnline, new ChunkProgress(jobId, lineNo, bytes, buffer.size(), filtered, skipped));
+            return new long[] {buffer.size(), filtered, skipped};
+        } catch (RuntimeException chunkFailure) {
+            if (buffer.isEmpty()) {
+                throw chunkFailure; // nothing to isolate: the database itself is failing
+            }
+            log.warn("Chunk ending at line {} could not be written ({}); retrying line by line",
+                lineNo, LogSanitizer.clean(rootMessage(chunkFailure)));
         }
+        long ok = 0;
+        long failed = 0;
+        for (int i = 0; i < buffer.size(); i++) {
+            PreparedLine p = buffer.get(i);
+            boolean last = i == buffer.size() - 1;
+            // Each line commits its own position; the last one also covers trailing filtered/skipped lines
+            long position = last ? lineNo : p.lineNumber();
+            long offset = last ? bytes : p.byteOffset();
+            long addFiltered = last ? filtered : 0;
+            long addSkipped = last ? skipped : 0;
+            try {
+                writeWithRetry(List.of(p), isOnline, new ChunkProgress(jobId, position, offset, 1, addFiltered, addSkipped));
+                ok++;
+            } catch (RuntimeException lineFailure) {
+                failed++;
+                log.warn("Skipping line {}: {}", p.lineNumber(), LogSanitizer.clean(rootMessage(lineFailure)));
+                writeWithRetry(List.of(), isOnline, new ChunkProgress(jobId, position, offset, 0, addFiltered, addSkipped + 1));
+            }
+        }
+        return new long[] {ok, filtered, skipped + failed};
+    }
 
-        String serverFormat = serverNodeRepository.findByName(targetServerName)
-            .map(ServerNode::getLogFormat)
-            .orElse("STANDARD");
-
-        int count = 0;
-        int errorCount = 0;
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(file.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (!line.isBlank()) {
-                    try {
-                        LogEntry saved = ingestLogLine(line, serverFormat, targetServerName, isOnline);
-                        if (saved != null) {
-                            count++;
-                        }
-                    } catch (Exception ex) {
-                        errorCount++;
-                        log.warn("Skipping problematic line during upload of '{}': {} - Reason: {}", 
-                            com.nibbank.monitor.util.LogSanitizer.clean(file.getOriginalFilename()), com.nibbank.monitor.util.LogSanitizer.clean(line), ex.getMessage());
-                    }
+    private List<LogEntry> writeWithRetry(List<PreparedLine> lines, boolean isOnline, ChunkProgress progress) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return chunkWriter.write(lines, isOnline, progress);
+            } catch (TransientDataAccessException | DataIntegrityViolationException e) {
+                if (attempt >= MAX_ATTEMPTS) {
+                    throw e;
+                }
+                try {
+                    Thread.sleep(25L * attempt);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new IngestionInterruptedException();
                 }
             }
-        } catch (Exception e) {
-            log.error("Failed to read multipart file for server {}", targetServerName, e);
-            throw new RuntimeException("Failed to read uploaded file: " + e.getMessage(), e);
         }
+    }
 
-        log.info("Successfully ingested multipart log file '{}' for server '{}': {} entries saved ({} skipped).",
-            com.nibbank.monitor.util.LogSanitizer.clean(file.getOriginalFilename()), targetServerName, count, errorCount);
-        return count;
+    private static String rootMessage(Throwable t) {
+        Throwable root = t;
+        while (root.getCause() != null && root.getCause() != root) {
+            root = root.getCause();
+        }
+        return root.getClass().getSimpleName() + ": " + root.getMessage();
+    }
+
+    private static int utf8Length(String s) {
+        int bytes = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x80) {
+                bytes++;
+            } else if (c < 0x800) {
+                bytes += 2;
+            } else if (Character.isHighSurrogate(c)) {
+                bytes += 4;
+                i++;
+            } else {
+                bytes += 3;
+            }
+        }
+        return bytes;
     }
 }

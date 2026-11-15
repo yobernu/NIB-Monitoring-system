@@ -5,6 +5,7 @@ import jakarta.persistence.*;
 import java.time.LocalDateTime;
 
 @Entity
+@org.hibernate.annotations.DynamicUpdate
 @Table(name = "transaction_hops", indexes = {
     @Index(name = "idx_hop_trace_id", columnList = "trace_id"),
     @Index(name = "idx_hop_server", columnList = "server_name")
@@ -12,7 +13,9 @@ import java.time.LocalDateTime;
 public class TransactionHop {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @GeneratedValue(strategy = GenerationType.TABLE, generator = "transaction_hops_ids")
+    @TableGenerator(name = "transaction_hops_ids", table = IdBlocks.TABLE, pkColumnName = IdBlocks.NAME_COLUMN,
+        valueColumnName = IdBlocks.VALUE_COLUMN, pkColumnValue = "transaction_hops", allocationSize = IdBlocks.BLOCK_SIZE)
     private Long id;
 
     @ManyToOne(fetch = FetchType.LAZY)

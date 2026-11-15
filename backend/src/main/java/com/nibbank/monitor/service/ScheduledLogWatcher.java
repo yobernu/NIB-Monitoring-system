@@ -1,7 +1,9 @@
 package com.nibbank.monitor.service;
 
+import com.nibbank.monitor.entity.IngestionJob;
 import com.nibbank.monitor.entity.ServerNode;
 import com.nibbank.monitor.repository.ServerNodeRepository;
+import com.nibbank.monitor.service.ingestion.IngestionJobService;
 import com.nibbank.monitor.util.LogSanitizer;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
@@ -24,29 +26,37 @@ import java.util.Optional;
 
 /**
  * FR-1.1 directory watcher. Scans the configured incoming directories (comma-separated
- * {@code nib.log.watcher.directories}, default {@code ./data/logs/watch/incoming}) for .log/.txt/.csv files,
- * either flat (server detected from the filename) or in per-server sub-folders, ingests them and moves them
- * to {@code processed/} with a timestamp prefix.
+ * {@code nib.log.watcher.directories}) for .log/.txt/.csv files, either flat (server detected from the
+ * file name) or in per-server sub-folders.
  * <p>
- * Files modified within {@code nib.log.watcher.min-file-age-ms} are skipped until the writer has finished,
- * so a file that is still being copied is never half-ingested.
+ * Each stable file (unchanged for {@code nib.log.watcher.min-file-age-ms}) is:
+ * <ol>
+ *   <li>checksummed; a file already ingested for that node is archived as {@code DUPLICATE_*} instead;</li>
+ *   <li>claimed by an atomic move into {@code processing/} and registered as an ingestion job;</li>
+ *   <li>ingested with crash-safe progress, then moved to {@code processed/} (or {@code failed/}).</li>
+ * </ol>
+ * A file left in {@code processing/} by a crash is resumed after the last committed chunk on the next scan.
+ * One application instance per watch directory.
  */
 @Component
 public class ScheduledLogWatcher {
 
     private static final Logger log = LoggerFactory.getLogger(ScheduledLogWatcher.class);
     private static final DateTimeFormatter PREFIX = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS_");
+    static final String PROCESSED = "processed";
+    static final String PROCESSING = "processing";
+    static final String FAILED = "failed";
 
-    private final LogIngestionService logIngestionService;
+    private final IngestionJobService jobService;
     private final ServerNodeRepository serverNodeRepository;
     private final List<File> watchDirectories;
     private final long minFileAgeMs;
 
-    public ScheduledLogWatcher(LogIngestionService logIngestionService,
+    public ScheduledLogWatcher(IngestionJobService jobService,
                                ServerNodeRepository serverNodeRepository,
                                @Value("${nib.log.watcher.directories:./data/logs/watch/incoming}") List<String> directories,
                                @Value("${nib.log.watcher.min-file-age-ms:2000}") long minFileAgeMs) {
-        this.logIngestionService = logIngestionService;
+        this.jobService = jobService;
         this.serverNodeRepository = serverNodeRepository;
         this.watchDirectories = directories.stream().map(String::trim).filter(s -> !s.isEmpty()).distinct().map(File::new).toList();
         this.minFileAgeMs = minFileAgeMs;
@@ -55,7 +65,7 @@ public class ScheduledLogWatcher {
     @PostConstruct
     public void init() {
         for (File dir : watchDirectories) {
-            File processed = new File(dir, "processed");
+            File processed = new File(dir, PROCESSED);
             if (!processed.exists() && !processed.mkdirs()) {
                 log.warn("Could not create watch directory '{}'", processed.getAbsolutePath());
             } else {
@@ -74,14 +84,20 @@ public class ScheduledLogWatcher {
     }
 
     void scanDirectory(File watchDir) {
-        File processedDir = new File(watchDir, "processed");
-        if (!processedDir.exists() && !processedDir.mkdirs()) {
-            log.warn("Cannot create processed directory '{}'; skipping scan", processedDir.getAbsolutePath());
+        Path root = watchDir.toPath().toAbsolutePath().normalize();
+        try {
+            Files.createDirectories(root.resolve(PROCESSED));
+            Files.createDirectories(root.resolve(PROCESSING));
+            Files.createDirectories(root.resolve(FAILED));
+        } catch (IOException e) {
+            log.warn("Cannot prepare watch directory '{}'; skipping scan: {}", root, e.getMessage());
             return;
         }
 
+        resumeInterruptedJobs(root);
+
         // 1. Per-server sub-folders, e.g. incoming/nib-superapp-srv01/*.log (only registered nodes)
-        File[] serverFolders = watchDir.listFiles(f -> f.isDirectory() && !f.getName().equalsIgnoreCase("processed"));
+        File[] serverFolders = watchDir.listFiles(f -> f.isDirectory() && !isReserved(f.getName()));
         if (serverFolders != null) {
             for (File sDir : serverFolders) {
                 Optional<ServerNode> node = serverNodeRepository.findByName(sDir.getName());
@@ -92,7 +108,7 @@ public class ScheduledLogWatcher {
                 File[] logFiles = sDir.listFiles(f -> f.isFile() && isLogFile(f.getName()));
                 if (logFiles != null) {
                     for (File file : logFiles) {
-                        processFile(file, node.get().getLogFormat(), node.get().getName(), processedDir);
+                        processFile(root, file.toPath(), node.get().getLogFormat(), node.get().getName());
                     }
                 }
             }
@@ -104,9 +120,13 @@ public class ScheduledLogWatcher {
             for (File file : flatFiles) {
                 String detectedServer = detectServerFromName(file.getName());
                 String format = serverNodeRepository.findByName(detectedServer).map(ServerNode::getLogFormat).orElse("STANDARD");
-                processFile(file, format, detectedServer, processedDir);
+                processFile(root, file.toPath(), format, detectedServer);
             }
         }
+    }
+
+    private static boolean isReserved(String name) {
+        return name.equalsIgnoreCase(PROCESSED) || name.equalsIgnoreCase(PROCESSING) || name.equalsIgnoreCase(FAILED);
     }
 
     private static boolean isLogFile(String name) {
@@ -114,27 +134,80 @@ public class ScheduledLogWatcher {
         return lower.endsWith(".log") || lower.endsWith(".txt") || lower.endsWith(".csv");
     }
 
-    private void processFile(File file, String format, String serverName, File processedDir) {
-        if (!file.canRead() || file.length() == 0) {
-            return;
-        }
-        if (System.currentTimeMillis() - file.lastModified() < minFileAgeMs) {
-            return; // still being written; pick it up on a later scan
-        }
+    private void processFile(Path root, Path file, String format, String serverName) {
         try {
-            log.info("Watcher ingesting '{}' for server '{}'", LogSanitizer.clean(file.getName()), serverName);
-            int count = logIngestionService.ingestFile(file, format, serverName, true);
-            log.info("Watcher ingested {} lines from '{}'", count, LogSanitizer.clean(file.getName()));
-            moveToProcessed(file.toPath(), processedDir.toPath());
+            if (!Files.isReadable(file) || Files.size(file) == 0) {
+                return;
+            }
+            if (System.currentTimeMillis() - Files.getLastModifiedTime(file).toMillis() < minFileAgeMs) {
+                return; // still being written; pick it up on a later scan
+            }
+            String checksum = IngestionJobService.sha256(file);
+            Optional<IngestionJob> existing = jobService.findBlockingDuplicate(checksum, serverName);
+            if (existing.isPresent()) {
+                if (existing.get().getStatus() == IngestionJob.Status.COMPLETED) {
+                    log.warn("'{}' was already ingested for {} (job #{}); archived without re-ingesting",
+                        LogSanitizer.clean(file.getFileName().toString()), serverName, existing.get().getId());
+                    move(file, root.resolve(PROCESSED).resolve("DUPLICATE_" + stamp() + file.getFileName()));
+                }
+                return; // same file queued/running elsewhere (e.g. an upload): decide on a later scan
+            }
+
+            // Claim: once in processing/ no later scan can pick it up again
+            Path claimed = root.resolve(PROCESSING).resolve(stamp() + file.getFileName());
+            move(file, claimed);
+            IngestionJob job = jobService.createWatcherJob(file.getFileName().toString(), serverName, format, checksum,
+                Files.size(claimed), claimed);
+            log.info("Watcher ingesting '{}' for server '{}' (job #{})", LogSanitizer.clean(file.getFileName().toString()),
+                serverName, job.getId());
+            complete(root, jobService.run(job.getId()), claimed);
         } catch (IOException e) {
-            log.error("Failed to archive processed log file '{}'", LogSanitizer.clean(file.getName()), e);
-        } catch (Exception e) {
-            log.error("Error processing watched file '{}'", LogSanitizer.clean(file.getName()), e);
+            log.error("Watcher could not process '{}': {}", LogSanitizer.clean(file.getFileName().toString()), e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("Error processing watched file '{}'", LogSanitizer.clean(file.getFileName().toString()), e);
         }
     }
 
-    private static void moveToProcessed(Path source, Path processedDir) throws IOException {
-        Path target = processedDir.resolve(LocalDateTime.now().format(PREFIX) + source.getFileName());
+    /** Files claimed by a run that crashed or was stopped continue after their last committed chunk. */
+    private void resumeInterruptedJobs(Path root) {
+        Path processing = root.resolve(PROCESSING);
+        for (IngestionJob job : jobService.unfinishedWatcherJobs()) {
+            Path claimed = job.getSpoolPath() == null ? null : Path.of(job.getSpoolPath()).toAbsolutePath().normalize();
+            if (claimed == null || !claimed.startsWith(processing)) {
+                continue; // belongs to another watch directory
+            }
+            log.info("Resuming watcher job #{} ('{}') after line {}", job.getId(), LogSanitizer.clean(job.getFileName()), job.getLinesRead());
+            try {
+                complete(root, jobService.run(job.getId()), claimed);
+            } catch (IOException e) {
+                log.error("Could not archive resumed file for job #{}: {}", job.getId(), e.getMessage());
+            }
+        }
+    }
+
+    private void complete(Path root, IngestionJob job, Path claimed) throws IOException {
+        if (job == null || !Files.exists(claimed)) {
+            return;
+        }
+        if (job.getStatus() == IngestionJob.Status.COMPLETED) {
+            move(claimed, root.resolve(PROCESSED).resolve(stripStamp(claimed)));
+            log.info("Watcher ingested {} lines from '{}' (job #{})", job.getIngestedCount(), LogSanitizer.clean(job.getFileName()), job.getId());
+        } else if (job.getStatus() == IngestionJob.Status.FAILED) {
+            move(claimed, root.resolve(FAILED).resolve(stripStamp(claimed)));
+        }
+        // RUNNING (interrupted by shutdown): stays in processing/ and resumes later
+    }
+
+    private static String stamp() {
+        return LocalDateTime.now().format(PREFIX);
+    }
+
+    /** processing/ names already carry the claim time stamp; keep it in processed/ and failed/. */
+    private static String stripStamp(Path claimed) {
+        return claimed.getFileName().toString();
+    }
+
+    private static void move(Path source, Path target) throws IOException {
         try {
             Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException e) {

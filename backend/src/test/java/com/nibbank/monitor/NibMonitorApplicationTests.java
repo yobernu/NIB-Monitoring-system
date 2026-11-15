@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
     // so it opts in to seeding and uses its own isolated in-memory database.
     "nib.bootstrap.seed-sample-logs=true",
     "nib.alerts.email.smtp-password=NibSmtpP@ssw0rd2026!",
-    "spring.datasource.url=jdbc:h2:mem:legacy;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;NON_KEYWORDS=TIMESTAMP,USER,VALUE"
+    "spring.datasource.url=jdbc:h2:mem:legacy;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;IGNORECASE=TRUE;NON_KEYWORDS=TIMESTAMP,USER,VALUE"
 })
 class NibMonitorApplicationTests {
 
@@ -172,7 +172,13 @@ class NibMonitorApplicationTests {
         );
 
         long beforeCount = logEntryRepository.count();
-        int ingested = logIngestionService.ingestMultipartFile(multipartFile, "nib-superapp-srv01", true);
+        long ingested;
+        try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(
+                multipartFile.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+            ingested = logIngestionService.ingest(reader, "PIPE_DELIMITED", "nib-superapp-srv01", true, null, 0, 0).ingested();
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
         assertEquals(4, ingested, "All 4 batch lines should be ingested without primary key violation");
 
         long afterCount = logEntryRepository.count();

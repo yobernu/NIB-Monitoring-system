@@ -32,6 +32,19 @@ class ProductionSafetyValidatorTest {
     }
 
     @Test
+    void productionRefusesSchemaMutationOutsideFlyway() {
+        for (String mode : new String[] {"update", "create", "create-drop"}) {
+            var env = prodEnv(STRONG_JWT, STRONG_AES).withProperty("spring.jpa.hibernate.ddl-auto", mode);
+            IllegalStateException e = assertThrows(IllegalStateException.class, () -> new ProductionSafetyValidator(env).validate(), mode);
+            assertTrue(e.getMessage().contains("ddl-auto"));
+        }
+        var clean = prodEnv(STRONG_JWT, STRONG_AES).withProperty("spring.flyway.clean-disabled", "false");
+        assertThrows(IllegalStateException.class, () -> new ProductionSafetyValidator(clean).validate());
+        assertDoesNotThrow(() -> new ProductionSafetyValidator(
+            prodEnv(STRONG_JWT, STRONG_AES).withProperty("spring.jpa.hibernate.ddl-auto", "validate")).validate());
+    }
+
+    @Test
     void productionWithOwnSecretsStarts() {
         assertDoesNotThrow(() -> new ProductionSafetyValidator(prodEnv(STRONG_JWT, STRONG_AES)).validate());
     }

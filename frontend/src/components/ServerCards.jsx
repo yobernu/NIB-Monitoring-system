@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { Server, UploadCloud, Check, MoreVertical, Pencil, Trash2 } from 'lucide-react';
-import { logsApi, getErrorMessage } from '../api/client';
+import { logsApi, getErrorMessage, getErrorCode } from '../api/client';
 import { useToast } from './Toast';
 import { useAuth } from '../auth/AuthContext';
 import { PERMISSIONS } from '../auth/permissions';
@@ -42,11 +42,24 @@ export default function ServerCards({ servers = [], selectedServer = null, onSel
     if (!file || !uploadingServer || !canManage) return;
     try {
       const res = await logsApi.uploadLogFile(file, uploadingServer);
-      const count = num(res?.data?.logCount);
-      toast.success(`${uploadingServer}: ${res?.data?.message || `Uploaded ${file.name}`} (${count.toLocaleString()} entries saved)`);
-      onLogUploaded?.();
+      const data = res?.data || {};
+      if (data.jobId !== null && data.jobId !== undefined) {
+        // 202: the file is queued; its progress is shown under "Recent ingestion jobs"
+        toast.info(`${uploadingServer}: ${file.name} queued for ingestion (job #${data.jobId}).`);
+      } else {
+        const count = num(data.logCount);
+        toast.success(`${uploadingServer}: ${data.message || `Uploaded ${file.name}`} (${count.toLocaleString()} entries saved)`);
+      }
+      onLogUploaded?.(data);
     } catch (err) {
-      toast.error('Upload failed: ' + getErrorMessage(err));
+      const code = getErrorCode(err);
+      if (code === 'DUPLICATE_FILE') {
+        toast.error(`${file.name} was already ingested: ${getErrorMessage(err)}`);
+      } else if (code === 'INGESTION_QUEUE_FULL' || err?.response?.status === 503) {
+        toast.error('The ingestion queue is full — try again in a few minutes.');
+      } else {
+        toast.error('Upload failed: ' + getErrorMessage(err));
+      }
     } finally {
       setUploadingServer(null);
     }

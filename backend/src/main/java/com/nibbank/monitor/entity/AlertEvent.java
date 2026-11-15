@@ -8,12 +8,15 @@ import java.time.LocalDateTime;
     @Index(name = "idx_alert_severity", columnList = "severity"),
     @Index(name = "idx_alert_created_at", columnList = "created_at"),
     @Index(name = "idx_alert_server", columnList = "server_name"),
-    @Index(name = "idx_alert_rule_key", columnList = "rule_key")
+    @Index(name = "idx_alert_rule_key", columnList = "rule_key"),
+    @Index(name = "idx_alert_ack_created", columnList = "acknowledged, created_at")
 })
 public class AlertEvent {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @GeneratedValue(strategy = GenerationType.TABLE, generator = "alerts_ids")
+    @TableGenerator(name = "alerts_ids", table = IdBlocks.TABLE, pkColumnName = IdBlocks.NAME_COLUMN,
+        valueColumnName = IdBlocks.VALUE_COLUMN, pkColumnValue = "alerts", allocationSize = IdBlocks.BLOCK_SIZE)
     private Long id;
 
     @Column(nullable = false, length = 150)

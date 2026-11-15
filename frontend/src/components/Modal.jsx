@@ -1,11 +1,11 @@
-import React, { useEffect, useId, useRef } from 'react';
+import React, { useId, useRef } from 'react';
 import { X } from 'lucide-react';
-
-const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 
 /**
- * Accessible modal dialog: role="dialog", aria-modal, labelled by its title,
- * initial focus on the first field, Tab focus trap, Esc closes when dismissible.
+ * Accessible modal dialog: role="dialog", aria-modal, labelled by its title (and description),
+ * initial focus on the first field, Tab / Shift+Tab trapped inside, Esc closes when dismissible,
+ * and focus returns to the trigger on close.
  */
 export default function Modal({ title, description, onClose, dismissible = true, children, maxWidth = 'max-w-md', icon = null, variant = 'center', footer = null }) {
   const titleId = useId();
@@ -14,38 +14,9 @@ export default function Modal({ title, description, onClose, dismissible = true,
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  useEffect(() => {
-    const previouslyFocused = document.activeElement;
-    const panel = panelRef.current;
-    const first = panel?.querySelector('input:not([disabled]), textarea:not([disabled]), select:not([disabled])') || panel?.querySelector(FOCUSABLE);
-    first?.focus();
-    return () => {
-      if (previouslyFocused && typeof previouslyFocused.focus === 'function') previouslyFocused.focus();
-    };
-  }, []);
-
-  const handleKeyDown = (e) => {
-    if (e.key === 'Escape') {
-      if (dismissible && onCloseRef.current) {
-        e.stopPropagation();
-        onCloseRef.current();
-      }
-      return;
-    }
-    if (e.key === 'Tab' && panelRef.current) {
-      const nodes = Array.from(panelRef.current.querySelectorAll(FOCUSABLE));
-      if (nodes.length === 0) return;
-      const first = nodes[0];
-      const last = nodes[nodes.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-  };
+  useFocusTrap(panelRef, {
+    onEscape: dismissible && onClose ? () => onCloseRef.current?.() : undefined,
+  });
 
   const isSheet = variant === 'sheet';
   return (
@@ -53,7 +24,6 @@ export default function Modal({ title, description, onClose, dismissible = true,
       className={`fixed inset-0 z-50 flex bg-black/40 dark:bg-black/60 backdrop-blur-[2px] ${isSheet ? 'justify-end' : 'items-center justify-center p-4'}`}
       // margin: 0 — a modal rendered inside a `space-y-*` container must not inherit its sibling margin
       style={{ margin: 0 }}
-      onKeyDown={handleKeyDown}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && dismissible && onCloseRef.current) onCloseRef.current();
       }}

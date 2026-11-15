@@ -21,6 +21,7 @@ export default {
         fg: token('fg'),
         muted: token('muted'),
         subtle: token('subtle'),
+        brand: token('brand'),
         primary: {
           DEFAULT: token('primary'),
           hover: token('primary-hover'),
@@ -36,7 +37,7 @@ export default {
         },
         success: { DEFAULT: token('success'), soft: token('success-soft') },
         warning: { DEFAULT: token('warning'), soft: token('warning-soft') },
-        danger: { DEFAULT: token('danger'), soft: token('danger-soft') },
+        danger: { DEFAULT: token('danger'), fg: token('danger-fg'), soft: token('danger-soft') },
         info: { DEFAULT: token('info'), soft: token('info-soft') },
         critical: { DEFAULT: token('critical'), soft: token('critical-soft') },
       },

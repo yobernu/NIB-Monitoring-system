@@ -14,7 +14,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 @Repository
-public interface LogEntryRepository extends JpaRepository<LogEntry, Long>, JpaSpecificationExecutor<LogEntry> {
+public interface LogEntryRepository extends JpaRepository<LogEntry, Long>, JpaSpecificationExecutor<LogEntry>, LogEntryRepositoryCustom {
 
     List<LogEntry> findByTransactionIdOrderByTimestampAsc(String transactionId);
 
@@ -28,6 +28,8 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Long>, JpaSp
 
     long countByServerName(String serverName);
 
+    boolean existsByServerName(String serverName);
+
     long countByIsOnline(Boolean isOnline);
 
     @Query("SELECT COUNT(l) FROM LogEntry l WHERE l.timestamp >= :since")
@@ -38,6 +40,15 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Long>, JpaSp
 
     @Query("SELECT l.logLevel, COUNT(l) FROM LogEntry l GROUP BY l.logLevel")
     List<Object[]> countLogsGroupedByLevel();
+
+    /** [level, isOnline, count]: all dashboard log counters from one covering-index scan. */
+    @Query("SELECT l.logLevel, l.isOnline, COUNT(l) FROM LogEntry l GROUP BY l.logLevel, l.isOnline")
+    List<Object[]> countGroupedByLevelAndOnline();
+
+    /** [serverName, total, errors] for counter reconciliation. */
+    @Query("SELECT l.serverName, COUNT(l), SUM(CASE WHEN l.logLevel IN (com.nibbank.monitor.entity.LogLevel.ERROR, "
+        + "com.nibbank.monitor.entity.LogLevel.CRITICAL) THEN 1 ELSE 0 END) FROM LogEntry l GROUP BY l.serverName")
+    List<Object[]> countTotalsAndErrorsByServer();
 
     List<LogEntry> findTop5ByLogLevelInOrderByTimestampDesc(List<LogLevel> logLevels);
 

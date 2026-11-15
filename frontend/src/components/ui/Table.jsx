@@ -30,14 +30,33 @@ export function TBody({ children }) {
   return <tbody className="divide-y divide-line">{children}</tbody>;
 }
 
-export function TR({ children, className = '', onClick, selected = false, ...rest }) {
+/**
+ * Table row. With `onClick` the row is keyboard-operable: it is focusable, Enter / Space activate it
+ * (keys pressed on buttons inside the row keep their own behaviour), it shows a focus ring, and `label`
+ * gives it an accessible name (e.g. "Open incident #12").
+ */
+export function TR({ children, className = '', onClick, selected = false, label, ...rest }) {
   const interactive = typeof onClick === 'function';
+  const onKeyDown = interactive
+    ? (e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onClick(e);
+        }
+      }
+    : undefined;
   return (
     <tr
       onClick={onClick}
+      onKeyDown={onKeyDown}
+      tabIndex={interactive ? 0 : undefined}
+      aria-label={interactive ? label : undefined}
+      aria-current={interactive && selected ? 'true' : undefined}
       className={cx(
         'transition-colors',
-        interactive && 'cursor-pointer hover:bg-surface-2',
+        interactive &&
+          'cursor-pointer hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
         selected && 'bg-primary-soft',
         className
       )}
@@ -70,16 +89,19 @@ function pageWindow(current, total) {
 /**
  * Pagination footer: "Showing x–y of N" + Prev / numbered pages / Next.
  * `page` is 0-based. Buttons keep the accessible names "Previous" / "Next".
+ * `totalCapped` marks `totalItems` as a lower bound (rendered as "10,000+").
  */
-export function Pagination({ page, totalPages, totalItems, pageSize, onPageChange, itemLabel = 'items', disabled = false }) {
+export function Pagination({ page, totalPages, totalItems, pageSize, onPageChange, itemLabel = 'items', disabled = false, totalCapped = false }) {
   const total = Math.max(1, Number(totalPages) || 1);
   const count = Number(totalItems) || 0;
+  // When the backend capped the count, totalItems is a lower bound ("10,000+")
+  const countLabel = count.toLocaleString() + (totalCapped ? '+' : '');
   const from = count === 0 ? 0 : page * pageSize + 1;
   const to = Math.min(count, (page + 1) * pageSize);
   return (
     <nav aria-label="Pagination" className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-t border-line text-sm">
       <p className="text-muted">
-        {count === 0 ? `No ${itemLabel}` : <>Showing <span className="font-medium text-fg tabular">{from}–{to}</span> of <span className="font-medium text-fg tabular">{count.toLocaleString()}</span> {itemLabel}</>}
+        {count === 0 ? `No ${itemLabel}` : <>Showing <span className="font-medium text-fg tabular">{from}–{to}</span> of <span className="font-medium text-fg tabular">{countLabel}</span> {itemLabel}</>}
       </p>
       <div className="flex items-center gap-1">
         <button

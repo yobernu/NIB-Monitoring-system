@@ -129,6 +129,20 @@ class LogApiTest extends AbstractIntegrationTest {
         }
 
         @Test
+        @DisplayName("FR-3.2: business view requires a Nib 7000-series customer account; the DTO flags verified accounts")
+        void businessOnlyRequires7000SeriesAccount() throws Exception {
+            ingestPipe("2026-10-01 10:00:06.000 | INFO | nib-superapp-srv01 | TransferService | TX-EXT-1 | +251911000000 | 100012345678 | 5.00 | Foreign account", true);
+            ingestPipe("2026-10-01 10:00:07.000 | INFO | nib-superapp-srv01 | TransferService | TX-SHORT-1 | +251911000000 | 70001234 | 5.00 | Truncated account", true);
+            JsonNode b = body(getLogs("?businessOnly=true"));
+            assertEquals(Set.of("TX-A-100", "TX-B-200"), new HashSet<>(txIds(b)), "non-7000 and malformed accounts are not business records");
+            assertTrue(b.get("logs").get(0).get("customerAccountVerified").asBoolean());
+
+            JsonNode all = body(getLogs("?search=TX-EXT-1&searchIn=TRANSACTION"));
+            assertFalse(all.get("logs").get(0).get("customerAccountVerified").asBoolean());
+            assertEquals("1000****5678", all.get("logs").get(0).get("accountNumber").asText(), "still masked");
+        }
+
+        @Test
         void combinedFilters() throws Exception {
             JsonNode b = body(getLogs("?serverName=nib-superapp-srv01&isOnline=true&businessOnly=true&logLevel=INFO"));
             assertEquals(List.of("TX-A-100"), txIds(b));
@@ -235,7 +249,7 @@ class LogApiTest extends AbstractIntegrationTest {
     }
 
     @Nested
-    @DisplayName("POST /api/logs/upload — multipart ingestion")
+    @DisplayName("POST /api/logs/upload — asynchronous ingestion jobs")
     class Upload {
 
         private MockMultipartFile file(String name, String content) {
@@ -243,36 +257,46 @@ class LogApiTest extends AbstractIntegrationTest {
         }
 
         @Test
+        @DisplayName("202 with a job; the job ingests every line and attributes it to the node")
         void ingestsLinesAndAttributesToServer() throws Exception {
             String content = String.join("\n", TX_A_LINE, TX_B_LINE, INFRA_LINE);
-            JsonNode b = body(mvc.perform(multipart("/api/logs/upload").file(file("superapp.log", content))
+            MvcResult accepted = mvc.perform(multipart("/api/logs/upload").file(file("superapp.log", content))
                     .param("serverName", "nib-superapp-srv01").with(as("emeliya")))
-                .andExpect(status().isOk()).andReturn());
-
-            assertEquals(3, b.get("logCount").asInt());
+                .andExpect(status().isAccepted()).andReturn();
+            JsonNode b = body(accepted);
+            assertEquals("QUEUED", b.get("status").asText());
             assertEquals("nib-superapp-srv01", b.get("serverName").asText());
-            assertTrue(b.get("message").asText().contains("3"));
+            assertEquals("superapp.log", b.get("fileName").asText());
+            assertTrue(b.get("message").asText().contains("job #" + b.get("jobId").asLong()));
+            assertFalse(b.toString().contains("spool"), "server-side paths must not be exposed");
+
+            JsonNode job = awaitJob(b.get("jobId").asLong(), "emeliya");
+            assertEquals("COMPLETED", job.get("status").asText());
+            assertEquals(3, job.get("ingestedCount").asInt());
+            assertEquals(100, job.get("progressPercent").asInt());
+            assertEquals("UPLOAD", job.get("source").asText());
+            assertEquals("emeliya", job.get("createdBy").asText());
             assertEquals(3, logRepo.count());
             assertTrue(logRepo.findAll().stream().allMatch(LogEntry::getIsOnline));
         }
 
         @Test
-        @DisplayName("Blank lines and infrastructure noise are skipped and not counted")
+        @DisplayName("Blank lines are ignored; infrastructure noise is counted as filtered, not stored")
         void skipsBlankAndNoise() throws Exception {
             String content = TX_A_LINE + "\n\n   \n   at System.Net.Http.HttpClient.SendAsync()\n--- End of stack trace from previous location ---\n" + TX_B_LINE + "\n";
-            JsonNode b = body(mvc.perform(multipart("/api/logs/upload").file(file("x.log", content))
-                    .param("serverName", "nib-superapp-srv01").with(as("emeliya"))).andReturn());
-            assertEquals(2, b.get("logCount").asInt());
+            JsonNode job = uploadAndWait(file("x.log", content), "nib-superapp-srv01", "emeliya");
+            assertEquals(2, job.get("ingestedCount").asInt());
+            assertEquals(2, job.get("filteredCount").asInt());
+            assertEquals(0, job.get("skippedCount").asInt());
             assertEquals(2, logRepo.count());
         }
 
         @Test
         @DisplayName("Windows CRLF line endings and UTF-8 BOM are handled")
         void crlfAndBom() throws Exception {
-            String content = "﻿" + TX_A_LINE + "\r\n" + TX_B_LINE + "\r\n";
-            JsonNode b = body(mvc.perform(multipart("/api/logs/upload").file(file("x.log", content))
-                    .param("serverName", "nib-superapp-srv01").with(as("emeliya"))).andReturn());
-            assertEquals(2, b.get("logCount").asInt());
+            String content = "\uFEFF" + TX_A_LINE + "\r\n" + TX_B_LINE + "\r\n";
+            JsonNode job = uploadAndWait(file("x.log", content), "nib-superapp-srv01", "emeliya");
+            assertEquals(2, job.get("ingestedCount").asInt());
             assertTrue(logRepo.findAll().stream().noneMatch(l -> l.getMessage().endsWith("\r")));
             LogEntry first = logRepo.findByTransactionIdOrderByTimestampAsc("TX-A-100").get(0);
             assertEquals(java.time.LocalDateTime.of(2026, 10, 1, 10, 0, 1), first.getTimestamp(),
@@ -282,12 +306,15 @@ class LogApiTest extends AbstractIntegrationTest {
         @Test
         void serverIsDetectedFromFilenameWhenNotGiven() throws Exception {
             String wso2 = "[2026-10-01 10:00:00.000] [INFO] [nib-wso2-esb01] [Med] <TransactionId>TX-U-1</TransactionId>";
-            JsonNode b = body(mvc.perform(multipart("/api/logs/upload").file(file("wso2carbon.log", wso2)).with(as("emeliya"))).andReturn());
+            JsonNode b = body(mvc.perform(multipart("/api/logs/upload").file(file("wso2carbon.log", wso2)).with(as("emeliya")))
+                .andExpect(status().isAccepted()).andReturn());
             assertEquals("nib-wso2-esb01", b.get("serverName").asText());
 
             JsonNode b2 = body(mvc.perform(multipart("/api/logs/upload").file(file("t24_eod.log", "2026-10-01 10:00:00 [INFO] nib-t24-core01 Core: ok"))
                 .param("serverName", "ALL").with(as("emeliya"))).andReturn());
             assertEquals("nib-t24-core01", b2.get("serverName").asText());
+            awaitJob(b.get("jobId").asLong(), "emeliya");
+            awaitJob(b2.get("jobId").asLong(), "emeliya");
         }
 
         @Test
@@ -303,18 +330,18 @@ class LogApiTest extends AbstractIntegrationTest {
         @Test
         @DisplayName("NFR-3.3: a corrupt line in the middle does not abort the batch")
         void corruptLineDoesNotAbortBatch() throws Exception {
-            String content = TX_A_LINE + "\n\u0000\u0001\u0002 garbage � | | |\n" + TX_B_LINE;
-            int s = statusOf(multipart("/api/logs/upload").file(file("x.log", content)).param("serverName", "nib-superapp-srv01").with(as("emeliya")));
-            assertEquals(200, s);
+            String content = TX_A_LINE + "\n\u0000\u0001\u0002 garbage \uFFFD | | |\n" + TX_B_LINE;
+            JsonNode job = uploadAndWait(file("x.log", content), "nib-superapp-srv01", "emeliya");
+            assertEquals("COMPLETED", job.get("status").asText());
             assertTrue(logRepo.findAll().stream().anyMatch(l -> "TX-A-100".equals(l.getTransactionId())));
             assertTrue(logRepo.findAll().stream().anyMatch(l -> "TX-B-200".equals(l.getTransactionId())));
         }
 
         @Test
-        @DisplayName("Path-traversal style filename is harmless (content is ingested in-memory only)")
+        @DisplayName("Path-traversal file name is only a display name; content goes to a server-chosen spool file")
         void pathTraversalFilename() throws Exception {
-            int s = statusOf(multipart("/api/logs/upload").file(file("../../../../etc/passwd.log", TX_A_LINE)).with(as("emeliya")));
-            assertEquals(200, s);
+            JsonNode job = uploadAndWait(file("../../../../etc/passwd.log", TX_A_LINE), null, "emeliya");
+            assertEquals("passwd.log", job.get("fileName").asText());
             assertEquals("nib-superapp-srv01", logRepo.findAll().get(0).getServerName());
         }
 
@@ -323,6 +350,67 @@ class LogApiTest extends AbstractIntegrationTest {
         void unknownServerNameRejected() throws Exception {
             int s = statusOf(multipart("/api/logs/upload").file(file("x.log", INFRA_LINE)).param("serverName", "rogue-node-99").with(as("emeliya")));
             assertEquals(400, s, "logs were attributed to an unregistered node");
+        }
+
+        @Test
+        @DisplayName("The same file is never ingested twice for a node (409 DUPLICATE_FILE); another node accepts it")
+        void duplicateUploadIsRejected() throws Exception {
+            String content = TX_A_LINE + "\n" + TX_B_LINE;
+            JsonNode first = uploadAndWait(file("a.log", content), "nib-superapp-srv01", "emeliya");
+            MvcResult again = mvc.perform(multipart("/api/logs/upload").file(file("renamed.log", content))
+                .param("serverName", "nib-superapp-srv01").with(as("emeliya"))).andReturn();
+            assertEquals(409, again.getResponse().getStatus());
+            JsonNode err = body(again);
+            assertEquals("DUPLICATE_FILE", err.get("code").asText());
+            assertTrue(err.get("message").asText().contains("job #" + first.get("id").asLong()));
+            assertEquals(2, logRepo.count(), "nothing ingested twice");
+
+            JsonNode other = uploadAndWait(file("a.log", content), "nib-wso2-esb01", "emeliya");
+            assertEquals("COMPLETED", other.get("status").asText());
+        }
+
+        @Test
+        @DisplayName("Spooled copies (customer data at rest) are deleted when the job finishes")
+        void spoolIsCleanedUp() throws Exception {
+            uploadAndWait(file("x.log", TX_A_LINE), "nib-superapp-srv01", "emeliya");
+            java.nio.file.Path spool = java.nio.file.Paths.get("./data/spool");
+            if (java.nio.file.Files.isDirectory(spool)) {
+                try (var files = java.nio.file.Files.list(spool)) {
+                    assertEquals(0, files.count(), "spool files left behind");
+                }
+            }
+        }
+    }
+
+    @Nested
+    @DisplayName("GET /api/ingestion/jobs")
+    class Jobs {
+
+        @Test
+        void listNewestFirstWithFilterAndPaging() throws Exception {
+            JsonNode a = uploadAndWait(new MockMultipartFile("file", "one.log", "text/plain", TX_A_LINE.getBytes(StandardCharsets.UTF_8)), "nib-superapp-srv01", "emeliya");
+            JsonNode b = uploadAndWait(new MockMultipartFile("file", "two.log", "text/plain", TX_B_LINE.getBytes(StandardCharsets.UTF_8)), "nib-superapp-srv01", "emeliya");
+            JsonNode list = body(mvc.perform(get("/api/ingestion/jobs").with(as("emeliya"))).andExpect(status().isOk()).andReturn());
+            assertEquals(2, list.get("totalItems").asInt());
+            assertEquals(b.get("id").asLong(), list.get("jobs").get(0).get("id").asLong());
+            assertEquals(a.get("id").asLong(), list.get("jobs").get(1).get("id").asLong());
+            assertEquals(2, body(getJobs("?status=completed")).get("totalItems").asInt());
+            assertEquals(0, body(getJobs("?status=FAILED")).get("totalItems").asInt());
+            assertEquals(1, body(getJobs("?page=0&size=1")).get("jobs").size());
+        }
+
+        private MvcResult getJobs(String q) throws Exception {
+            return mvc.perform(get("/api/ingestion/jobs" + q).with(as("emeliya"))).andExpect(status().isOk()).andReturn();
+        }
+
+        @Test
+        void validationAndAccessControl() throws Exception {
+            assertEquals(400, statusOf(get("/api/ingestion/jobs?status=DONE").with(as("emeliya"))));
+            assertEquals(400, statusOf(get("/api/ingestion/jobs?size=500").with(as("emeliya"))));
+            assertEquals(404, statusOf(get("/api/ingestion/jobs/999999").with(as("emeliya"))));
+            assertEquals(403, statusOf(get("/api/ingestion/jobs").with(as("taye"))));
+            assertEquals(403, statusOf(get("/api/ingestion/jobs").with(as("hilwa"))));
+            assertEquals(401, statusOf(get("/api/ingestion/jobs")));
         }
     }
 }

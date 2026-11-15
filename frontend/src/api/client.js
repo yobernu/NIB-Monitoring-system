@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { getToken, clearSession } from '../auth/session';
+import { connectivity, reportFailure } from './connectivity';
 
 /** Window events used to notify the app shell about authentication state changes. */
 export const SESSION_EXPIRED_EVENT = 'nib:session-expired';
@@ -35,8 +36,13 @@ api.interceptors.request.use((config) => {
 const AUTH_ENDPOINTS_WITHOUT_SESSION = ['/auth/login', '/auth/logout'];
 
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    connectivity.markReachable();
+    return response;
+  },
   (error) => {
+    // Network failure / 502 / 504 / proxy 503 → the shell shows the "backend unreachable" banner
+    if (!reportFailure(error) && error?.response) connectivity.markReachable();
     const status = error?.response?.status;
     const url = error?.config?.url || '';
     const isCredentialEndpoint = AUTH_ENDPOINTS_WITHOUT_SESSION.some((p) => url.startsWith(p));
@@ -55,6 +61,10 @@ api.interceptors.response.use(
  * Extracts a human-readable message from an API error using the backend's
  * standard error body `{ code, error, message }`.
  */
+/** Message for an over-broad Logs search the database refused to run (422 SEARCH_TOO_BROAD). */
+export const SEARCH_TOO_BROAD_MESSAGE =
+  'This search matches too many log lines to run quickly. Narrow it with a node, level, mode or more specific words.';
+
 export function getErrorMessage(error, fallback = 'Unexpected error. Please try again.') {
   const data = error?.response?.data;
   if (data && typeof data === 'object') {
@@ -76,21 +86,45 @@ export const authApi = {
 };
 
 export const logsApi = {
+  /**
+   * Paged log query. Besides the filters, `search` + `searchIn` ('AUTO' | 'TEXT' | 'TRANSACTION' | 'CUSTOMER')
+   * select the search strategy. The response may flag `totalCapped: true` (totalItems is then a lower bound).
+   */
   getLogs: (params) => api.get('/logs', { params }),
   getStats: () => api.get('/logs/stats'),
   /** Bucketed log volume by level. range: '24h' | '7d' | '30d' */
   getTimeseries: (range = '24h') => api.get('/logs/stats/timeseries', { params: { range } }),
   unmask: (id, justification) => api.post(`/logs/${seg(id)}/unmask`, { justification }),
   simulateLiveLog: () => api.post('/logs/simulate'),
-  /** Server-side masked CSV export (LOGS_EXPORT). Same filter params as getLogs; resolves to a Blob. */
+  /** Server-side masked CSV export (LOGS_EXPORT). Same filter params as getLogs (incl. searchIn); resolves to a Blob. */
   exportCsv: (params) => api.get('/logs/export', { params, responseType: 'blob', timeout: UPLOAD_TIMEOUT_MS }),
+  /**
+   * Asynchronous ingestion (SERVERS_MANAGE). The server stores the file and answers 202
+   * `{ jobId, status: 'QUEUED', serverName, fileName, message }`; progress is read with ingestionApi.getJob.
+   * 409 DUPLICATE_FILE: the same file was already ingested / is in progress for that node.
+   * 503 INGESTION_QUEUE_FULL: retry later.
+   */
   uploadLogFile: (file, serverName) => {
     const formData = new FormData();
     formData.append('file', file);
-    formData.append('serverName', serverName);
+    if (serverName) formData.append('serverName', serverName);
     return api.post('/logs/upload', formData, { timeout: UPLOAD_TIMEOUT_MS });
   },
 };
+
+/** Ingestion jobs (uploads and directory-watcher files), SERVERS_MANAGE. */
+export const ingestionApi = {
+  /** JobDTO: { id, source, fileName, serverName, status, progressPercent, linesRead, ingestedCount, skippedCount, errorMessage, ... } */
+  getJob: (id) => api.get(`/ingestion/jobs/${seg(id)}`),
+  /** params: { page, size, status } → { jobs, currentPage, totalItems, totalPages } (newest first) */
+  listJobs: (params) => api.get('/ingestion/jobs', { params }),
+};
+
+/** Error code of a standard API error body, if any. */
+export function getErrorCode(error) {
+  const code = error?.response?.data?.code;
+  return typeof code === 'string' ? code : null;
+}
 
 export const serversApi = {
   getServers: () => api.get('/servers'),

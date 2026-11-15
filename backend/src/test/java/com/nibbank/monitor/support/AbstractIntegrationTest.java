@@ -58,6 +58,10 @@ public abstract class AbstractIntegrationTest {
 
     @BeforeEach
     void wipeTelemetry() {
+        // Uploads from a previous test may still be finishing on the ingestion worker
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(20)).until(() ->
+            jdbc.queryForObject("SELECT COUNT(*) FROM ingestion_jobs WHERE source = 'UPLOAD' AND status IN ('QUEUED','RUNNING')", Integer.class) == 0);
+        jdbc.update("DELETE FROM ingestion_jobs");
         incidentRepo.deleteAllInBatch();
         // The PII audit repository is append-only by design; tests clear it with SQL (no triggers on H2).
         jdbc.update("DELETE FROM pii_audit_logs");
@@ -142,5 +146,32 @@ public abstract class AbstractIntegrationTest {
 
     protected LogEntry ingestPipe(String line, boolean online) {
         return ingest(line, "PIPE_DELIMITED", "nib-superapp-srv01", online);
+    }
+
+    /** Polls an ingestion job until it is COMPLETED or FAILED and returns its JSON view. */
+    protected JsonNode awaitJob(long jobId, String username) {
+        JsonNode[] last = new JsonNode[1];
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(30))
+            .pollInterval(java.time.Duration.ofMillis(50))
+            .until(() -> {
+                last[0] = body(mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                    .get("/api/ingestion/jobs/" + jobId).with(as(username))).andReturn());
+                String status = last[0].path("status").asText();
+                return "COMPLETED".equals(status) || "FAILED".equals(status);
+            });
+        return last[0];
+    }
+
+    /** Uploads a file (expects 202) and waits for its job to finish. */
+    protected JsonNode uploadAndWait(org.springframework.mock.web.MockMultipartFile file, String serverName, String username) throws Exception {
+        var request = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart("/api/logs/upload").file(file);
+        if (serverName != null) {
+            request.param("serverName", serverName);
+        }
+        MvcResult res = mvc.perform(request.with(as(username))).andReturn();
+        if (res.getResponse().getStatus() != 202) {
+            throw new AssertionError("upload not accepted: HTTP " + res.getResponse().getStatus() + " " + res.getResponse().getContentAsString());
+        }
+        return awaitJob(body(res).get("jobId").asLong(), username);
     }
 }

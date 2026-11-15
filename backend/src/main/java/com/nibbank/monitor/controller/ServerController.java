@@ -27,24 +27,20 @@ public class ServerController {
         this.logEntryRepository = logEntryRepository;
     }
 
+    /**
+     * Node list with stored counters. Counters are incremented atomically by every ingestion chunk and
+     * reconciled with the stored rows by {@code ServerStatsReconciler}, so listing nodes costs one query
+     * instead of one COUNT over the logs table per node.
+     */
     @GetMapping
     public ResponseEntity<List<ServerNode>> getAllServers() {
-        List<ServerNode> servers = serverNodeRepository.findAllByOrderByCreatedAtAsc();
-        // Dynamically ensure counts are fresh
-        for (ServerNode s : servers) {
-            long total = logEntryRepository.countByServerName(s.getName());
-            s.setTotalLogCount(total);
-        }
-        return ResponseEntity.ok(servers);
+        return ResponseEntity.ok(serverNodeRepository.findAllByOrderByCreatedAtAsc());
     }
 
     @GetMapping("/{name}")
     public ResponseEntity<ServerNode> getServerByName(@PathVariable String name) {
         return serverNodeRepository.findByName(name)
-            .map(server -> {
-                server.setTotalLogCount(logEntryRepository.countByServerName(server.getName()));
-                return ResponseEntity.ok(server);
-            })
+            .map(ResponseEntity::ok)
             .orElse(ResponseEntity.notFound().build());
     }
 
@@ -72,10 +68,9 @@ public class ServerController {
     public ResponseEntity<Map<String, Object>> getServerStats(@PathVariable String name) {
         return serverNodeRepository.findByName(name)
             .map(server -> {
-                long total = logEntryRepository.countByServerName(name);
                 Map<String, Object> stats = new HashMap<>();
                 stats.put("server", server);
-                stats.put("totalLogs", total);
+                stats.put("totalLogs", server.getTotalLogCount() == null ? 0L : server.getTotalLogCount());
                 return ResponseEntity.ok(stats);
             })
             .orElse(ResponseEntity.notFound().build());
@@ -139,10 +134,9 @@ public class ServerController {
     @org.springframework.transaction.annotation.Transactional
     public ResponseEntity<Void> deleteServer(@PathVariable String name, org.springframework.security.core.Authentication authentication) {
         ServerNode node = findNode(name);
-        long logs = logEntryRepository.countByServerName(node.getName());
-        if (logs > 0) {
+        if (logEntryRepository.existsByServerName(node.getName())) {
             throw com.nibbank.monitor.exception.ApiException.conflict(
-                node.getName() + " still has " + logs + " stored log line(s) and cannot be deleted; mark it OFFLINE instead");
+                node.getName() + " still has stored log lines and cannot be deleted; mark it OFFLINE instead");
         }
         serverNodeRepository.delete(node);
         securityAudit.info("SERVER_DELETED by={} server={}", authentication.getName(), node.getName());

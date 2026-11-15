@@ -64,15 +64,33 @@ spring:
       mail.smtp.timeout: 10000
       mail.smtp.writetimeout: 10000
 
+  # Versioned schema migrations: db/migration/mysql (production) and db/migration/h2 (tests).
+  # Databases created by Hibernate before Flyway are baselined at V1 on first start.
+  # To migrate with a separate DDL-capable account, set SPRING_FLYWAY_USER / SPRING_FLYWAY_PASSWORD.
+  flyway:
+    enabled: true
+    locations: classpath:db/migration/{vendor}
+    baseline-on-migrate: true
+    baseline-version: 1
+    validate-on-migrate: true
+    clean-disabled: true
+
   jpa:
     open-in-view: false
     database-platform: org.hibernate.dialect.MySQLDialect
     hibernate:
-      # Schema migrations (Flyway) are scheduled for Phase 3; until then the schema is evolved by Hibernate.
-      ddl-auto: ${NIB_DDL_AUTO:update}
+      # The schema is owned by Flyway; Hibernate only checks that entities and tables agree.
+      ddl-auto: validate
     properties:
       hibernate:
         format_sql: false
+        # Multi-row INSERT batches for ingestion (pooled keys, see entity/IdBlocks)
+        jdbc.batch_size: 500
+        order_inserts: true
+        order_updates: true
+        jdbc.batch_versioned_data: true
+        # Load lazy/eager collections (e.g. transaction hops) in batches instead of one query per row
+        default_batch_fetch_size: 100
 
 nib:
   bootstrap:
@@ -111,6 +129,33 @@ nib:
       min-file-age-ms: 2000
   export:
     max-rows: ${NIB_EXPORT_MAX_ROWS:10000}
+  logs:
+    count-cap: 10000                # /api/logs totals are exact up to this many rows ("10,000+" beyond)
+    query-timeout-ms: 10000         # statement timeout for one Logs page; over-broad searches get 422
+  logging:
+    dir: ${NIB_LOG_DIR:./logs}      # application + security-audit log files (see logback-spring.xml)
+  flyway:
+    # One-shot recovery after a failed migration (see config/FlywayConfig); never leave it on
+    repair-before-migrate: ${NIB_FLYWAY_REPAIR:false}
+  ingestion:
+    chunk-size: 500                 # lines per database transaction
+    workers: 1                      # background upload workers
+    max-queued-uploads: ${NIB_INGESTION_MAX_QUEUED:20}
+    # Private copies of uploads while they are processed (deleted afterwards). Keep on an encrypted volume.
+    spool-dir: ${NIB_INGESTION_SPOOL_DIR:./data/spool}
+  cache:
+    stats-ttl: 5s                   # dashboard aggregates are recomputed at most once per TTL
+  stats:
+    reconcile-interval-ms: 600000   # per-node counters re-based on stored rows every 10 min
+    reconcile-initial-delay-ms: 60000
+  retention:
+    # Opt-in. The PII audit ledger, incidents and users are never purged.
+    enabled: ${NIB_RETENTION_ENABLED:false}
+    logs-days: ${NIB_RETENTION_LOGS_DAYS:180}
+    traces-days: ${NIB_RETENTION_TRACES_DAYS:180}
+    alerts-days: ${NIB_RETENTION_ALERTS_DAYS:365}
+    batch-size: 5000
+    cron: "0 30 2 * * *"            # 02:30 server time
   alerts:
     rules:
       enabled: ${NIB_ALERT_RULES_ENABLED:true}
@@ -127,6 +172,43 @@ nib:
       from: ${NIB_ALERT_EMAIL_FROM:alerts@nibbank.et}
       to: ${NIB_ALERT_EMAIL_TO:operations@nibbank.et}
       smtp-password: ${NIB_SMTP_PASSWORD:}  # also stored AES-encrypted in system_configs
+
+# --- operations endpoints: only health and info are exposed --------------------------
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: when-authorized
+      show-components: when-authorized
+      roles: ADMIN
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+  health:
+    # The mail check would report DOWN whenever the relay is unreachable, even with e-mail disabled
+    mail:
+      enabled: ${NIB_ALERT_EMAIL_ENABLED:false}
+  info:
+    env:
+      enabled: true
+
+info:
+  app:
+    name: NiB Monitor
+    description: Log monitoring and transaction correlation
+    version: '@project.version@'
+
+# OpenAPI description / Swagger UI: development profile only
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
 
 logging:
   level:

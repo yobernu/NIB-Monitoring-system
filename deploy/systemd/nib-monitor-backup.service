@@ -1,0 +1,15 @@
+[Unit]
+Description=NiB Monitor - encrypted MySQL backup
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/nib-monitor/bin/nib-monitor-backup.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=full
+ReadWritePaths=/var/backups/nib-monitor

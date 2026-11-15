@@ -60,11 +60,11 @@ export const SearchInput = forwardRef(function SearchInput({ className = '', siz
 });
 
 /** Accessible on/off switch built on a checkbox (role="switch"). */
-export function Switch({ checked, onChange, label, disabled = false, id, className = '' }) {
+export function Switch({ checked, onChange, label, disabled = false, id, className = '', describedBy, title }) {
   const autoId = useId();
   const inputId = id || autoId;
   return (
-    <label htmlFor={inputId} className={cx('inline-flex items-center gap-2.5 cursor-pointer select-none', disabled && 'opacity-60 cursor-not-allowed', className)}>
+    <label htmlFor={inputId} title={title} className={cx('inline-flex items-center gap-2.5 cursor-pointer select-none', disabled && 'opacity-60 cursor-not-allowed', className)}>
       <span className="relative inline-flex">
         <input
           id={inputId}
@@ -75,6 +75,7 @@ export function Switch({ checked, onChange, label, disabled = false, id, classNa
           disabled={disabled}
           onChange={(e) => onChange?.(e.target.checked)}
           aria-checked={!!checked}
+          aria-describedby={describedBy}
         />
         <span className="h-5 w-9 rounded-full bg-line-strong transition-colors peer-checked:bg-primary peer-focus-visible:ring-2 peer-focus-visible:ring-accent peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-surface" />
         <span className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4" />

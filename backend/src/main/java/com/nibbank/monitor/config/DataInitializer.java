@@ -19,8 +19,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
-import org.springframework.jdbc.core.ConnectionCallback;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
@@ -38,9 +36,10 @@ import java.util.Set;
  *       NIB_BOOTSTRAP_ADMIN_* when no account exists. Accounts still using the publicly documented demo
  *       passwords are forced to change password at next login.</li>
  *   <li>Encrypted SMTP secret (only when NIB_SMTP_PASSWORD is supplied).</li>
- *   <li>MySQL: append-only triggers on pii_audit_logs.</li>
  *   <li>Optional sample telemetry (dev only, only into an empty database).</li>
  * </ol>
+ * The schema, indexes and the PII-audit triggers are owned by the Flyway migrations (db/migration);
+ * start-up runs no DDL, so the application account needs no schema privileges.
  */
 @Component
 public class DataInitializer implements CommandLineRunner {
@@ -70,7 +69,6 @@ public class DataInitializer implements CommandLineRunner {
     private final EncryptionService encryptionService;
     private final SystemConfigRepository systemConfigRepository;
     private final LogEntryRepository logEntryRepository;
-    private final JdbcTemplate jdbcTemplate;
     private final BootstrapProperties bootstrap;
     private final String smtpPassword;
     private final String sampleLogDirectory;
@@ -85,7 +83,6 @@ public class DataInitializer implements CommandLineRunner {
                            EncryptionService encryptionService,
                            SystemConfigRepository systemConfigRepository,
                            LogEntryRepository logEntryRepository,
-                           JdbcTemplate jdbcTemplate,
                            BootstrapProperties bootstrap,
                            @Value("${nib.alerts.email.smtp-password:}") String smtpPassword,
                            @Value("${nib.log.ingestion.directory:./data/logs}") String sampleLogDirectory) {
@@ -99,7 +96,6 @@ public class DataInitializer implements CommandLineRunner {
         this.encryptionService = encryptionService;
         this.systemConfigRepository = systemConfigRepository;
         this.logEntryRepository = logEntryRepository;
-        this.jdbcTemplate = jdbcTemplate;
         this.bootstrap = bootstrap;
         this.smtpPassword = smtpPassword;
         this.sampleLogDirectory = sampleLogDirectory;
@@ -108,11 +104,6 @@ public class DataInitializer implements CommandLineRunner {
     @Override
     public void run(String... args) {
         log.info("Initializing NiB Monitor baseline data...");
-        boolean mysql = isMySql();
-        if (mysql) {
-            resynchronizeAutoIncrementSequences();
-        }
-
         seedPermissionsAndRoles();
         seedServerNodes();
         if (bootstrap.isSeedDemoUsers()) {
@@ -122,18 +113,11 @@ public class DataInitializer implements CommandLineRunner {
         }
         quarantinePublishedDemoCredentials();
         seedEncryptedConfigs();
-        if (mysql) {
-            installAuditImmutabilityTriggers();
-        }
 
         if (bootstrap.isSeedSampleLogs() && logEntryRepository.count() == 0) {
             sampleLogGeneratorService.generateSampleLogFiles();
             logIngestionService.ingestDirectory(new File(sampleLogDirectory), false);
             log.info("Sample telemetry generated and ingested (development only).");
-        }
-
-        if (mysql) {
-            resynchronizeAutoIncrementSequences();
         }
         log.info("NiB Monitor baseline data initialized ({} log records).", logEntryRepository.count());
     }
@@ -269,58 +253,6 @@ public class DataInitializer implements CommandLineRunner {
             return encryptionService.decrypt(value);
         } catch (RuntimeException e) {
             return null; // e.g. stored under a previous master key
-        }
-    }
-
-    // ------------------------------------------------------------------ MySQL specifics
-
-    private boolean isMySql() {
-        try {
-            String product = jdbcTemplate.execute((ConnectionCallback<String>) c -> c.getMetaData().getDatabaseProductName());
-            return product != null && product.toLowerCase(Locale.ROOT).contains("mysql");
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    /** Defence in depth for FR-4.4: the database itself rejects UPDATE/DELETE on the PII audit ledger. */
-    private void installAuditImmutabilityTriggers() {
-        String[][] triggers = {
-            {"trg_pii_audit_no_update", "BEFORE UPDATE"},
-            {"trg_pii_audit_no_delete", "BEFORE DELETE"}
-        };
-        for (String[] t : triggers) {
-            try {
-                Integer exists = jdbcTemplate.queryForObject(
-                    "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = ?",
-                    Integer.class, t[0]);
-                if (exists != null && exists > 0) {
-                    continue;
-                }
-                jdbcTemplate.execute("CREATE TRIGGER " + t[0] + " " + t[1] + " ON pii_audit_logs FOR EACH ROW "
-                    + "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'pii_audit_logs is append-only'");
-                log.info("Installed audit immutability trigger {}", t[0]);
-            } catch (Exception e) {
-                log.warn("Could not install audit immutability trigger {} (grant TRIGGER privilege or install it manually "
-                    + "from db/mysql/pii-audit-immutability.sql): {}", t[0], e.getMessage());
-            }
-        }
-    }
-
-    private void resynchronizeAutoIncrementSequences() {
-        String[] tables = {
-            "logs", "transaction_traces", "transaction_hops", "alerts",
-            "servers", "users", "roles", "permissions", "pii_audit_logs", "system_configs"
-        };
-        for (String table : tables) {
-            try {
-                Long maxId = jdbcTemplate.queryForObject("SELECT COALESCE(MAX(id), 0) FROM " + table, Long.class);
-                if (maxId != null && maxId > 0) {
-                    jdbcTemplate.execute("ALTER TABLE " + table + " AUTO_INCREMENT = " + (maxId + 1));
-                }
-            } catch (Exception e) {
-                log.debug("Auto-increment resync skipped for {}: {}", table, e.getMessage());
-            }
         }
     }
 }

@@ -65,6 +65,14 @@ public class ProductionSafetyValidator implements BeanFactoryPostProcessor, Envi
         if (env.getProperty("nib.bootstrap.seed-sample-logs", Boolean.class, false)) {
             problems.add("nib.bootstrap.seed-sample-logs must be false outside dev/test");
         }
+        // The schema belongs to Flyway: Hibernate may only validate it, and nobody may wipe it
+        String ddlAuto = env.getProperty("spring.jpa.hibernate.ddl-auto", "validate").trim().toLowerCase(java.util.Locale.ROOT);
+        if (!ddlAuto.equals("validate") && !ddlAuto.equals("none")) {
+            problems.add("spring.jpa.hibernate.ddl-auto must be 'validate' (schema changes go through Flyway migrations), not '" + ddlAuto + "'");
+        }
+        if (!env.getProperty("spring.flyway.clean-disabled", Boolean.class, true)) {
+            problems.add("spring.flyway.clean-disabled must stay true (flyway clean drops every table)");
+        }
         if (!problems.isEmpty()) {
             throw new IllegalStateException("Unsafe production configuration: " + String.join("; ", problems));
         }

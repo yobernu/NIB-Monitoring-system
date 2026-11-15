@@ -164,3 +164,35 @@ describe('ServerCards — node administration (ROLE_ADMIN) and metrics', () => {
     expect(within(cardOf('nib-wso2-esb01')).getByText('No metrics yet')).toBeInTheDocument();
   });
 });
+
+describe('ServerCards — asynchronous upload (Phase 3)', () => {
+  async function uploadTo(server, name = 'nightly.log') {
+    const onLogUploaded = vi.fn();
+    const user = userEvent.setup();
+    const { container } = render(<ServerCards servers={servers} onUpdateStatus={vi.fn()} onLogUploaded={onLogUploaded} />);
+    await user.click(screen.getByTitle(`Upload log file directly to ${server}`));
+    await user.upload(container.querySelector('input[type="file"]'), new File(['x'], name, { type: 'text/plain' }));
+    return { onLogUploaded };
+  }
+
+  it('202: reports the queued job and hands the job reference to the page', async () => {
+    const accepted = { jobId: 9, status: 'QUEUED', serverName: 'nib-t24-core01', fileName: 'nightly.log', message: 'Queued' };
+    logsApi.uploadLogFile.mockResolvedValue({ status: 202, data: accepted });
+    const { onLogUploaded } = await uploadTo('nib-t24-core01');
+    expect(await screen.findByText('nib-t24-core01: nightly.log queued for ingestion (job #9).')).toBeInTheDocument();
+    expect(onLogUploaded).toHaveBeenCalledWith(accepted);
+  });
+
+  it('409 DUPLICATE_FILE says the file was already ingested', async () => {
+    logsApi.uploadLogFile.mockRejectedValue({ response: { status: 409, data: { code: 'DUPLICATE_FILE', message: 'Already ingested by job #4.' } } });
+    const { onLogUploaded } = await uploadTo('nib-superapp-srv01');
+    expect(await screen.findByText('nightly.log was already ingested: Already ingested by job #4.')).toBeInTheDocument();
+    expect(onLogUploaded).not.toHaveBeenCalled();
+  });
+
+  it('503 INGESTION_QUEUE_FULL asks to retry later', async () => {
+    logsApi.uploadLogFile.mockRejectedValue({ response: { status: 503, data: { code: 'INGESTION_QUEUE_FULL', message: 'Queue full' } } });
+    await uploadTo('nib-superapp-srv01');
+    expect(await screen.findByText('The ingestion queue is full — try again in a few minutes.')).toBeInTheDocument();
+  });
+});

@@ -5,3 +5,4 @@ export { Field, Input, Textarea, Select, SearchInput, Switch, SegmentedControl, 
 export { Table, THead, TH, TBody, TR, TD, Pagination } from './Table';
 export { Avatar, DropdownMenu } from './Menu';
 export { cx } from './cx';
+export { ErrorState, StaleDataNotice, LoadError } from './LoadError';

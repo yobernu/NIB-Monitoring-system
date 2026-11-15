@@ -46,10 +46,16 @@ public class LogController {
     private final ServerNodeRepository serverNodeRepository;
     private final PiiAuditService piiAuditService;
     private final LogIngestionService logIngestionService;
+    private final com.nibbank.monitor.service.ingestion.IngestionJobService jobService;
+    private final com.nibbank.monitor.service.TelemetryStatsService statsService;
     private final boolean simulationEnabled;
 
     @Value("${nib.export.max-rows:10000}")
     private int exportMaxRows = 10_000;
+
+    /** /api/logs totals are exact up to this many rows (then reported as "N+", totalCapped=true). */
+    @Value("${nib.logs.count-cap:10000}")
+    private int countCap = 10_000;
     private final com.nibbank.monitor.service.TelemetryTrendService trendService;
 
     public LogController(LogEntryRepository logEntryRepository,
@@ -58,8 +64,12 @@ public class LogController {
                          PiiAuditService piiAuditService,
                          LogIngestionService logIngestionService,
                          com.nibbank.monitor.service.TelemetryTrendService trendService,
+                         com.nibbank.monitor.service.ingestion.IngestionJobService jobService,
+                         com.nibbank.monitor.service.TelemetryStatsService statsService,
                          @Value("${nib.features.simulation-enabled:false}") boolean simulationEnabled) {
         this.trendService = trendService;
+        this.jobService = jobService;
+        this.statsService = statsService;
         this.logEntryRepository = logEntryRepository;
         this.alertEventRepository = alertEventRepository;
         this.serverNodeRepository = serverNodeRepository;
@@ -77,34 +87,47 @@ public class LogController {
             @RequestParam(required = false) Boolean businessOnly,
             @RequestParam(required = false) Boolean onlyTransactions,
             @RequestParam(required = false) String search,
+            @RequestParam(required = false) String searchIn,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "25") int size,
             @RequestParam(defaultValue = "timestamp") String sortBy,
-            @RequestParam(defaultValue = "desc") String direction) {
+            @RequestParam(defaultValue = "desc") String direction,
+            Authentication authentication) {
 
         Pageable pageable = PageRequests.of(page, size, sortBy, direction, SORTABLE);
 
-        Specification<LogEntry> spec = buildSpec(serverName, logLevel, isOnline, businessOnly, onlyTransactions, search);
+        Specification<LogEntry> spec = buildSpec(serverName, logLevel, isOnline, businessOnly, onlyTransactions, search,
+            searchIn, authentication);
 
-        Page<LogEntry> pagedResult = logEntryRepository.findAll(spec, pageable);
-        List<LogEntryDTO> dtoList = pagedResult.getContent().stream()
+        LogEntryRepository.CappedPage pagedResult;
+        try {
+            pagedResult = logEntryRepository.findPageCapped(spec, pageable, countCap);
+        } catch (org.springframework.dao.QueryTimeoutException | jakarta.persistence.QueryTimeoutException e) {
+            // Protects the database from searches that would read most of the table (e.g. a very common word)
+            throw new ApiException(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY, "SEARCH_TOO_BROAD",
+                "This search matches too much data to sort in time. Add a node or level filter, or use a more specific term.");
+        }
+        List<LogEntryDTO> dtoList = pagedResult.content().stream()
             .map(e -> LogEntryDTO.fromEntity(e, true))
             .toList();
 
         Map<String, Object> response = new HashMap<>();
         response.put("logs", dtoList);
-        response.put("currentPage", pagedResult.getNumber());
-        response.put("totalItems", pagedResult.getTotalElements());
-        response.put("totalPages", pagedResult.getTotalPages());
+        response.put("currentPage", pagedResult.page());
+        response.put("totalItems", pagedResult.totalItems());
+        response.put("totalPages", pagedResult.totalPages());
+        response.put("totalCapped", pagedResult.totalCapped());
         return ResponseEntity.ok(response);
     }
 
     /** Filter specification shared by the paged list and the CSV export (identical semantics). */
     private Specification<LogEntry> buildSpec(String serverName, LogLevel logLevel, Boolean isOnline,
-                                              Boolean businessOnly, Boolean onlyTransactions, String search) {
+                                              Boolean businessOnly, Boolean onlyTransactions, String search,
+                                              String searchIn, Authentication authentication) {
         if (search != null && search.length() > MAX_SEARCH_LENGTH) {
             throw ApiException.badRequest("Search text must be at most " + MAX_SEARCH_LENGTH + " characters");
         }
+        com.nibbank.monitor.persistence.LogSearch.Scope scope = com.nibbank.monitor.persistence.LogSearch.Scope.parse(searchIn);
         Specification<LogEntry> spec = Specification.where(null);
 
         if (serverName != null && !serverName.isBlank() && !"ALL".equalsIgnoreCase(serverName)) {
@@ -118,21 +141,23 @@ public class LogController {
         }
         boolean filterBusinessOnly = Boolean.TRUE.equals(businessOnly) || Boolean.TRUE.equals(onlyTransactions);
         if (filterBusinessOnly) {
+            // FR-3.1 + FR-3.2: a real transaction carried out on a Nib 7000-series customer account
             spec = spec.and((root, query, cb) -> cb.and(
                 cb.isNotNull(root.get("transactionId")),
                 cb.notEqual(cb.trim(root.get("transactionId")), ""),
-                cb.notEqual(cb.trim(root.get("transactionId")), "N/A")
+                cb.notEqual(cb.trim(root.get("transactionId")), "N/A"),
+                cb.like(root.get("accountNumber"), com.nibbank.monitor.util.NibAccounts.LIKE_PATTERN)
             ));
         }
         if (search != null && !search.isBlank()) {
-            String pattern = "%" + escapeLike(search.trim().toLowerCase(Locale.ROOT)) + "%";
-            spec = spec.and((root, query, cb) -> cb.or(
-                cb.like(cb.lower(root.get("message")), pattern, '\\'),
-                cb.like(cb.lower(root.get("serviceName")), pattern, '\\'),
-                cb.like(cb.lower(root.get("transactionId")), pattern, '\\'),
-                cb.like(cb.lower(root.get("accountNumber")), pattern, '\\'),
-                cb.like(cb.lower(root.get("phoneNumber")), pattern, '\\')
-            ));
+            com.nibbank.monitor.persistence.LogSearch.Plan plan = com.nibbank.monitor.persistence.LogSearch.plan(search, scope);
+            if (plan.touchesCustomerData()) {
+                // Looking telemetry up by a customer's account/phone is itself a PII access: keep a trail
+                org.slf4j.LoggerFactory.getLogger("SECURITY_AUDIT").info("PII_LOOKUP user={} mode={} term={}",
+                    authentication == null ? "unknown" : LogSanitizer.clean(authentication.getName()), plan.mode(),
+                    LogSanitizer.clean(com.nibbank.monitor.util.PiiMasker.maskText(plan.term())));
+            }
+            spec = spec.and(com.nibbank.monitor.persistence.LogSearch.toSpecification(plan));
         }
 
         return spec;
@@ -152,9 +177,11 @@ public class LogController {
             @RequestParam(required = false) Boolean businessOnly,
             @RequestParam(required = false) Boolean onlyTransactions,
             @RequestParam(required = false) String search,
+            @RequestParam(required = false) String searchIn,
             Authentication authentication) {
 
-        Specification<LogEntry> spec = buildSpec(serverName, logLevel, isOnline, businessOnly, onlyTransactions, search);
+        Specification<LogEntry> spec = buildSpec(serverName, logLevel, isOnline, businessOnly, onlyTransactions, search,
+            searchIn, authentication);
         StringBuilder csv = new StringBuilder(64 * 1024);
         csv.append('\uFEFF');
         csv.append("Timestamp,Level,Source,Service,Transaction ID,Customer Info (PII),Status,Message\r\n");
@@ -242,16 +269,7 @@ public class LogController {
     @GetMapping("/stats")
     @PreAuthorize("hasAuthority('LOGS_VIEW')")
     public ResponseEntity<Map<String, Object>> getStats() {
-        Map<String, Object> stats = new HashMap<>();
-        stats.put("totalLogs", logEntryRepository.count());
-        stats.put("infoCount", logEntryRepository.countByLogLevel(LogLevel.INFO));
-        stats.put("warnCount", logEntryRepository.countByLogLevel(LogLevel.WARN));
-        stats.put("errorCount", logEntryRepository.countByLogLevel(LogLevel.ERROR));
-        stats.put("criticalCount", logEntryRepository.countByLogLevel(LogLevel.CRITICAL));
-        stats.put("onlineCount", logEntryRepository.countByIsOnline(true));
-        stats.put("historicalCount", logEntryRepository.countByIsOnline(false));
-        stats.put("activeAlerts", alertEventRepository.countByAcknowledgedFalse());
-        return ResponseEntity.ok(stats);
+        return ResponseEntity.ok(statsService.logStats());
     }
 
     /** Dashboard trend: log volume per hour (24h) or day (7d / 30d), split by level, zero-filled. */
@@ -296,7 +314,11 @@ public class LogController {
         return ResponseEntity.ok(res);
     }
 
-    /** FR-1.2: multipart ingestion (≤ 50 MB, .log/.txt) attributed to a registered server node. */
+    /**
+     * FR-1.2: multipart upload (≤ 50 MB, .log/.txt) attributed to a registered server node.
+     * The file is spooled and queued; 202 returns the job to follow on {@code /api/ingestion/jobs/{id}}.
+     * 409 DUPLICATE_FILE when the same file is already ingested/queued for the node, 503 INGESTION_QUEUE_FULL.
+     */
     @PostMapping(value = "/upload", consumes = { "multipart/form-data" })
     @PreAuthorize("hasAuthority('SERVERS_MANAGE')")
     public ResponseEntity<Map<String, Object>> uploadLogFile(
@@ -316,23 +338,20 @@ public class LogController {
         String targetServer = (serverName != null && !serverName.isBlank() && !"ALL".equalsIgnoreCase(serverName.trim()))
             ? serverName.trim()
             : detectServerFromFilename(lowerName);
-        if (serverNodeRepository.findByName(targetServer).isEmpty()) {
-            throw ApiException.badRequest("Unknown server node: " + LogSanitizer.clean(targetServer));
-        }
+        com.nibbank.monitor.entity.ServerNode node = serverNodeRepository.findByName(targetServer)
+            .orElseThrow(() -> ApiException.badRequest("Unknown server node: " + LogSanitizer.clean(targetServer)));
 
-        int count = logIngestionService.ingestMultipartFile(file, targetServer, true);
-        log.info("Upload of '{}' to {} by {}: {} entries", LogSanitizer.clean(originalName), targetServer,
-            LogSanitizer.clean(authentication.getName()), count);
+        com.nibbank.monitor.entity.IngestionJob job = jobService.submitUpload(file, node.getName(),
+            node.getLogFormat() == null ? "STANDARD" : node.getLogFormat(), authentication.getName());
 
-        Map<String, Object> res = new HashMap<>();
-        res.put("message", "Successfully parsed & ingested " + count + " log entries for server " + targetServer);
-        res.put("serverName", targetServer);
-        res.put("logCount", count);
-        return ResponseEntity.ok(res);
-    }
-
-    static String escapeLike(String value) {
-        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("jobId", job.getId());
+        res.put("status", job.getStatus().name());
+        res.put("serverName", job.getServerName());
+        res.put("fileName", job.getFileName());
+        res.put("message", "File accepted for ingestion into " + job.getServerName() + " (job #" + job.getId() + ")");
+        res.put("job", com.nibbank.monitor.controller.dto.IngestionJobDTO.from(job));
+        return ResponseEntity.status(org.springframework.http.HttpStatus.ACCEPTED).body(res);
     }
 
     private String detectServerFromFilename(String lower) {

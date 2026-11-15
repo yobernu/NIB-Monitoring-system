@@ -20,7 +20,9 @@ import {
   Card,
   CardHeader,
   EmptyState,
+  ErrorState,
   LevelBadge,
+  LoadError,
   PageHeader,
   SegmentedControl,
   Skeleton,
@@ -40,7 +42,7 @@ import { useLogQuery, DEFAULT_LOG_FILTERS } from '../hooks/useLogQuery';
 import { useWorkspace } from '../layout/AppLayout';
 import { useAuth } from '../auth/AuthContext';
 import { PERMISSIONS } from '../auth/permissions';
-import { logsApi, transactionsApi } from '../api/client';
+import { logsApi, transactionsApi, getErrorMessage } from '../api/client';
 
 export const RANGE_OPTIONS = [
   { value: '24h', label: '24h' },
@@ -66,7 +68,7 @@ function formatTime(ts) {
 /** Loads both trend series for the selected range; ignores out-of-order responses. */
 function useTrendSeries(range) {
   const { version } = useTelemetry();
-  const [state, setState] = useState({ loading: true, logs: null, tx: null });
+  const [state, setState] = useState({ loading: true, logs: null, tx: null, error: null });
   const seq = useRef(0);
 
   const load = useCallback(
@@ -78,10 +80,13 @@ function useTrendSeries(range) {
         transactionsApi.getTimeseries(range),
       ]);
       if (current !== seq.current) return;
+      const failure = logRes.status === 'rejected' ? logRes.reason : null;
       setState((s) => ({
         loading: false,
         logs: logRes.status === 'fulfilled' ? logRes.value?.data || null : silent ? s.logs : null,
         tx: txRes.status === 'fulfilled' ? txRes.value?.data || null : silent ? s.tx : null,
+        // a failed background refresh keeps the series on screen without an error
+        error: failure ? (silent && s.logs ? s.error : getErrorMessage(failure, 'The trend could not be loaded.')) : null,
       }));
     },
     [range]
@@ -98,12 +103,14 @@ function useTrendSeries(range) {
 
   useVisiblePolling(() => load(true), SERIES_POLL_MS);
 
-  return state;
+  const reload = useCallback(() => load(false), [load]);
+  return { ...state, reload };
 }
 
 /** / — operations overview: KPIs, log volume trend, infrastructure health, outcomes, recent activity. */
 export default function OverviewPage() {
-  const { stats, txStats, servers, refreshAll } = useTelemetry();
+  const { stats, txStats, servers, refreshAll, statsError, serversError } = useTelemetry();
+  const telemetryError = statsError || serversError;
   const { openTrace } = useWorkspace();
   const { can } = useAuth();
   const canUpload = can(PERMISSIONS.SERVERS_MANAGE);
@@ -138,6 +145,14 @@ export default function OverviewPage() {
         }
       />
 
+      <LoadError
+        error={telemetryError}
+        hasData={Boolean(stats) || (Array.isArray(servers) && servers.length > 0)}
+        onRetry={refreshAll}
+        title="Dashboard data could not be loaded"
+        className={stats ? '' : 'bg-surface border border-line rounded-2xl'}
+      />
+
       {/* KPI row */}
       <section aria-label="Key indicators" className="grid grid-cols-1 min-[420px]:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-4">
         <StatCard testId="kpi-total-logs" label="Total logs" value={fmt(stats?.totalLogs)} icon={ScrollText} tone="primary"
@@ -167,7 +182,11 @@ export default function OverviewPage() {
             description={`Events per ${series.logs?.bucket === 'DAY' ? 'day' : 'hour'} by level · last ${rangeLabel}`}
             icon={BarChart3}
           />
-          <LogTrendChart points={series.logs?.points || []} bucket={series.logs?.bucket || (range === '24h' ? 'HOUR' : 'DAY')} loading={series.loading} />
+          {series.error && !series.logs ? (
+            <ErrorState title="The log volume trend could not be loaded" message={series.error} onRetry={series.reload} retrying={series.loading} />
+          ) : (
+            <LogTrendChart points={series.logs?.points || []} bucket={series.logs?.bucket || (range === '24h' ? 'HOUR' : 'DAY')} loading={series.loading} />
+          )}
         </Card>
         <InfrastructureHealth servers={nodeList} />
       </div>
@@ -201,7 +220,9 @@ export default function OverviewPage() {
             />
           </div>
           {recent.logs.length === 0 ? (
-            recent.loading ? (
+            recent.error && !recent.loading ? (
+              <ErrorState title="Recent activity could not be loaded" message={recent.error} onRetry={recent.reload} />
+            ) : recent.loading ? (
               <div className="p-5 space-y-3">
                 {Array.from({ length: 4 }).map((_, i) => (
                   <Skeleton key={i} className="h-8 w-full" />

@@ -2,6 +2,8 @@ node_modules/
 
 /backend/target/
 /frontend/dist/
+# The UI is built into the JAR by `mvn package` (frontend-maven-plugin); never commit built assets
+/backend/src/main/resources/static/
 
 /backend/data/
 /backend/logs/

@@ -18,6 +18,14 @@ public interface TransactionTraceRepository extends JpaRepository<TransactionTra
 
     Optional<TransactionTrace> findByTransactionId(String transactionId);
 
+    /** Traces with their hops for a whole ingestion chunk in one round trip. */
+    @Query("SELECT t FROM TransactionTrace t LEFT JOIN FETCH t.hops WHERE t.transactionId IN :ids")
+    List<TransactionTrace> findAllWithHopsByTransactionIdIn(@Param("ids") java.util.Collection<String> ids);
+
+    /** [status, count] over all traces (dashboard statistics in one query). */
+    @Query("SELECT t.status, COUNT(t) FROM TransactionTrace t GROUP BY t.status")
+    List<Object[]> countGroupedByStatus();
+
     Page<TransactionTrace> findAllByOrderByStartTimeDesc(Pageable pageable);
 
     Page<TransactionTrace> findByStatusOrderByStartTimeDesc(String status, Pageable pageable);

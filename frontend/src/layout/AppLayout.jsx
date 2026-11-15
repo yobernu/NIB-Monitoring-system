@@ -13,6 +13,7 @@ import { useToast } from '../components/Toast';
 import TransactionModal from '../components/TransactionModal';
 import ChatbotDrawer from '../components/ChatbotDrawer';
 import ChangePasswordDialog from '../components/ChangePasswordDialog';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 
 const WorkspaceContext = createContext({
   openTrace: () => {},
@@ -53,6 +54,7 @@ function Shell() {
   const [chatOpen, setChatOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const menuButtonRef = useRef(null);
+  const drawerRef = useRef(null);
 
   const allowedTabs = visibleTabs(user);
   const showChat = hasPermission(user, PERMISSIONS.CHAT_ACCESS);
@@ -66,22 +68,13 @@ function Shell() {
     document.title = `${title} · Nib Bank NOC Monitor`;
   }, [title]);
 
-  // Close the mobile drawer on navigation and on Escape; return focus to the menu button
+  // Close the mobile drawer on navigation. While open it is a modal dialog: focus is trapped inside,
+  // Escape closes it and focus returns to the menu button.
   useEffect(() => {
     setDrawerOpen(false);
   }, [location.pathname]);
 
-  useEffect(() => {
-    if (!drawerOpen) return undefined;
-    const onKey = (e) => {
-      if (e.key === 'Escape') {
-        setDrawerOpen(false);
-        menuButtonRef.current?.focus();
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [drawerOpen]);
+  useFocusTrap(drawerRef, { active: drawerOpen, onEscape: () => setDrawerOpen(false), initialFocus: 'first' });
 
   const toggleCollapsed = () => {
     setCollapsed((c) => {
@@ -157,10 +150,11 @@ function Shell() {
 
         {/* Mobile / tablet drawer */}
         {drawerOpen && (
-          <div className="lg:hidden fixed inset-0 z-50 flex" role="dialog" aria-modal="true" aria-label="Navigation">
-            <button type="button" aria-label="Close navigation" className="absolute inset-0 bg-black/40 cursor-default" onClick={() => setDrawerOpen(false)} />
-            <div className="relative h-full shadow-pop border-r border-line">
-              <Sidebar {...sidebarProps} variant="drawer" onClose={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} />
+          <div className="lg:hidden fixed inset-0 z-50 flex">
+            {/* pointer-only backdrop; keyboard users close with Escape or the Close button */}
+            <div aria-hidden="true" className="absolute inset-0 bg-black/40" onClick={() => setDrawerOpen(false)} />
+            <div ref={drawerRef} role="dialog" aria-modal="true" aria-label="Navigation" className="relative h-full shadow-pop border-r border-line focus:outline-none">
+              <Sidebar {...sidebarProps} variant="drawer" onClose={() => setDrawerOpen(false)} />
             </div>
           </div>
         )}

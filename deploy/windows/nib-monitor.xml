@@ -1,0 +1,42 @@
+<!--
+  NiB Monitor as a Windows service (Windows Server), using WinSW 2.x (https://github.com/winsw/winsw).
+
+  Layout (NTFS permissions: SYSTEM + Administrators full control; the service account read/write on data and logs):
+    C:\nib-monitor\nib-monitor.exe        WinSW executable, renamed
+    C:\nib-monitor\nib-monitor.xml        this file
+    C:\nib-monitor\nib-monitor.jar        the release JAR
+    C:\nib-monitor\data\                  spool, watch\incoming
+    C:\nib-monitor\logs\                  application and security-audit logs
+  Install:  nib-monitor.exe install   then   nib-monitor.exe start
+
+  Secrets: do NOT write them into this file. Set them as machine environment variables readable only by
+  Administrators and the service account (or inject them from the bank's secret store), exactly as listed in
+  deploy/systemd/nib-monitor.env.example. Run the service as a dedicated low-privilege account.
+-->
+<service>
+  <id>nib-monitor</id>
+  <name>NiB Monitor</name>
+  <description>NiB Monitor - log monitoring and transaction correlation</description>
+  <executable>java</executable>
+  <arguments>-Xms512m -Xmx2g -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError -Dfile.encoding=UTF-8 -jar "%BASE%\nib-monitor.jar"</arguments>
+  <workingdirectory>%BASE%\data</workingdirectory>
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <resetfailure>1 hour</resetfailure>
+  <stoptimeout>60 sec</stoptimeout>
+
+  <env name="SPRING_PROFILES_ACTIVE" value="prod"/>
+  <env name="SERVER_ADDRESS" value="127.0.0.1"/>
+  <env name="NIB_LOG_DIR" value="%BASE%\logs"/>
+  <env name="NIB_INGESTION_SPOOL_DIR" value="%BASE%\data\spool"/>
+  <env name="NIB_LOG_WATCHER_DIRS" value="%BASE%\data\watch\incoming"/>
+
+  <!-- WinSW's own wrapper log (start/stop); the application writes its logs to NIB_LOG_DIR -->
+  <logpath>%BASE%\logs</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>8</keepFiles>
+  </log>
+</service>

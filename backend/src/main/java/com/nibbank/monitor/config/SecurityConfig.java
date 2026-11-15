@@ -104,6 +104,9 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
                 .requestMatchers("/error").permitAll()
                 .requestMatchers("/api/**").authenticated()
+                // Probes for monitoring / the reverse proxy: status only; component details for admins
+                .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
+                .requestMatchers("/actuator/**").denyAll()
                 // Public single-page-app shell and static assets (contain no data)
                 .requestMatchers(HttpMethod.GET, "/**").permitAll()
                 .anyRequest().denyAll()

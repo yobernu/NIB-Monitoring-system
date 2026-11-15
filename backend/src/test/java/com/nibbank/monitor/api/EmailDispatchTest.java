@@ -28,7 +28,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @TestPropertySource(properties = {
     "nib.alerts.email.enabled=true",
     "nib.alerts.email.to=noc@nibbank.et",
-    "spring.datasource.url=jdbc:h2:mem:mailtest;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;NON_KEYWORDS=TIMESTAMP,USER,VALUE"
+    "spring.datasource.url=jdbc:h2:mem:mailtest;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;IGNORECASE=TRUE;NON_KEYWORDS=TIMESTAMP,USER,VALUE"
 })
 class EmailDispatchTest extends AbstractIntegrationTest {
 

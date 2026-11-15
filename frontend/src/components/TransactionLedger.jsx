@@ -1,17 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeftRight, ArrowRight, CheckCircle2, Clock, Inbox, RefreshCw, XCircle } from 'lucide-react';
-import { transactionsApi } from '../api/client';
+import { transactionsApi, getErrorMessage } from '../api/client';
 import { useTelemetry } from '../state/TelemetryProvider';
 import {
   Button,
   Card,
   CardHeader,
   EmptyState,
+  ErrorState,
   IconButton,
   Pagination,
   SearchInput,
   Select,
   Skeleton,
+  StaleDataNotice,
   StatCard,
   StatusBadge,
   Table,
@@ -70,6 +72,7 @@ export default function TransactionLedger({ onSelectTx, onViewLogs }) {
   const [currentPage, setCurrentPage] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [totalItems, setTotalItems] = useState(0);
+  const [error, setError] = useState(null);
 
   const fetchTransactions = async (page = 0, currentSearch = search, currentStatus = status) => {
     setLoading(true);
@@ -88,7 +91,10 @@ export default function TransactionLedger({ onSelectTx, onViewLogs }) {
       setTotalPages(txRes.data.totalPages || 1);
       setTotalItems(txRes.data.totalItems || 0);
       if (statsRes?.data) setStats(statsRes.data);
+      setError(null);
     } catch (err) {
+      // keep the last good page on screen and say why the refresh failed
+      setError(getErrorMessage(err, 'The transaction ledger could not be loaded.'));
       console.error('Failed to load transaction ledger', err);
     } finally {
       setLoading(false);
@@ -184,6 +190,10 @@ export default function TransactionLedger({ onSelectTx, onViewLogs }) {
           </div>
         </div>
 
+        {error && transactions.length > 0 && (
+          <StaleDataNotice className="mx-5 mb-4" message={error} onRetry={() => fetchTransactions(currentPage, search, status)} retrying={loading} />
+        )}
+
         <Table caption="Transaction ledger" className={cx(loading && transactions.length > 0 && 'opacity-70 transition-opacity')}>
           <THead>
             <tr>
@@ -210,7 +220,16 @@ export default function TransactionLedger({ onSelectTx, onViewLogs }) {
             {!showSkeleton && transactions.length === 0 && (
               <tr>
                 <td colSpan={8}>
-                  <EmptyState icon={Inbox} title="No transactions found" description="Try a different search term or status filter." />
+                  {error ? (
+                    <ErrorState
+                      title="Transactions could not be loaded"
+                      message={error}
+                      retrying={loading}
+                      onRetry={() => fetchTransactions(currentPage, search, status)}
+                    />
+                  ) : (
+                    <EmptyState icon={Inbox} title="No transactions found" description="Try a different search term or status filter." />
+                  )}
                 </td>
               </tr>
             )}

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import ServersPage from './ServersPage';
-import { logsApi, serversApi } from '../api/client';
+import { logsApi, serversApi, ingestionApi } from '../api/client';
 import { renderWithProviders, PERSONAS } from '../test/utils';
 
 const telemetry = vi.hoisted(() => ({ value: null }));
@@ -26,6 +26,7 @@ vi.mock('../api/client', async (importOriginal) => ({
   ...(await importOriginal()),
   logsApi: { getLogs: vi.fn(), uploadLogFile: vi.fn() },
   serversApi: { updateStatus: vi.fn(), createServer: vi.fn(), updateServer: vi.fn(), deleteServer: vi.fn() },
+  ingestionApi: { listJobs: vi.fn(), getJob: vi.fn() },
 }));
 
 const servers = [
@@ -43,6 +44,8 @@ beforeEach(() => {
   serversApi.updateStatus.mockReset();
   serversApi.updateStatus.mockResolvedValue({ data: {} });
   workspace.openTrace.mockReset();
+  ingestionApi.listJobs.mockReset();
+  ingestionApi.listJobs.mockResolvedValue({ data: { jobs: [], currentPage: 0, totalItems: 0, totalPages: 0 } });
 });
 
 describe('ServersPage', () => {
@@ -158,5 +161,46 @@ describe('ServersPage — node administration', () => {
     await waitFor(() => expect(serversApi.deleteServer).toHaveBeenCalledWith('nib-wso2-esb01'));
     await waitFor(() => expect(screen.getByTestId('log-viewer')).toHaveAttribute('data-server', 'ALL'));
     expect(telemetry.value.loadServers).toHaveBeenCalled();
+  });
+});
+
+describe('ServersPage — ingestion jobs (Phase 3)', () => {
+  const queuedJob = {
+    id: 31, source: 'UPLOAD', fileName: 'wso2.log', serverName: 'nib-wso2-esb01', status: 'QUEUED', progressPercent: 0,
+    ingestedCount: 0, skippedCount: 0, totalBytes: 100, createdBy: 'emeliya', finishedAt: null,
+  };
+
+  it('operators see the recent ingestion jobs card', async () => {
+    render();
+    expect(await screen.findByRole('heading', { name: 'Recent ingestion jobs' })).toBeInTheDocument();
+    expect(await screen.findByText('No ingestion jobs yet')).toBeInTheDocument();
+    expect(ingestionApi.listJobs).toHaveBeenCalledWith({ page: 0, size: 10 });
+  });
+
+  it.each([
+    ['support', PERSONAS.support],
+    ['auditor', PERSONAS.auditor],
+  ])('%s (no SERVERS_MANAGE) does not see the jobs card', async (_n, persona) => {
+    render(persona);
+    await waitFor(() => expect(logsApi.getLogs).toHaveBeenCalled());
+    expect(screen.queryByRole('heading', { name: 'Recent ingestion jobs' })).not.toBeInTheDocument();
+    expect(ingestionApi.listJobs).not.toHaveBeenCalled();
+  });
+
+  it('a card upload that is queued (202) reloads the jobs card and shows the job', async () => {
+    logsApi.uploadLogFile.mockResolvedValue({ status: 202, data: { jobId: 31, status: 'QUEUED', serverName: 'nib-wso2-esb01', fileName: 'wso2.log' } });
+    const user = userEvent.setup();
+    const { container } = render();
+    await waitFor(() => expect(ingestionApi.listJobs).toHaveBeenCalledTimes(1));
+
+    ingestionApi.listJobs.mockResolvedValue({ data: { jobs: [queuedJob], currentPage: 0, totalItems: 1, totalPages: 1 } });
+    await user.click(screen.getByTitle('Upload log file directly to nib-wso2-esb01'));
+    await user.upload(container.querySelector('input[type="file"][class~="hidden"], input[type="file"]'), new File(['x'], 'wso2.log', { type: 'text/plain' }));
+
+    await waitFor(() => expect(logsApi.uploadLogFile).toHaveBeenCalledWith(expect.any(File), 'nib-wso2-esb01'));
+    expect(await screen.findByText(/wso2\.log queued for ingestion \(job #31\)/)).toBeInTheDocument();
+    await waitFor(() => expect(ingestionApi.listJobs).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('Queued')).toBeInTheDocument();
+    expect(telemetry.value.refreshAll).not.toHaveBeenCalled();
   });
 });

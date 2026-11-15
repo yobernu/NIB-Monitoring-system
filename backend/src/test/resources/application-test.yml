@@ -2,14 +2,16 @@
 # Activated automatically by maven-surefire (spring.profiles.active=test).
 spring:
   datasource:
-    url: jdbc:h2:mem:nibtest;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;NON_KEYWORDS=TIMESTAMP,USER,VALUE
+    # IGNORECASE mirrors MySQL's case-insensitive utf8mb4_0900_ai_ci collation
+    url: jdbc:h2:mem:nibtest;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;IGNORECASE=TRUE;NON_KEYWORDS=TIMESTAMP,USER,VALUE
     username: sa
     password:
     driver-class-name: org.h2.Driver
   jpa:
     database-platform: org.hibernate.dialect.H2Dialect
+    # Schema from the H2 migration mirror (src/test/resources/db/migration/h2), validated against the entities
     hibernate:
-      ddl-auto: create-drop
+      ddl-auto: validate
     show-sql: false
 
 nib:
@@ -41,6 +43,10 @@ nib:
       enabled: false
       initial-delay-ms: 3600000
       interval-ms: 3600000
+  cache:
+    stats-ttl: 0s                  # assertions read fresh aggregates
+  stats:
+    reconcile-initial-delay-ms: 3600000
   log:
     watcher:
       # Keep the background watcher effectively idle during tests

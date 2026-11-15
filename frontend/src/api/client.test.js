@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import api, {
-  authApi, logsApi, alertsApi, usersApi, transactionsApi, serversApi, getErrorMessage,
+  authApi, logsApi, alertsApi, usersApi, transactionsApi, serversApi, ingestionApi, getErrorMessage, getErrorCode,
   SESSION_EXPIRED_EVENT, PASSWORD_CHANGE_REQUIRED_EVENT,
 } from './client';
 
@@ -207,5 +207,48 @@ describe('api client — users', () => {
     expect(JSON.parse(sent[0].data)).toEqual({ roles: ['ROLE_AUDITOR'] });
     expect(sent[1].url).toBe('/users');
     expect(JSON.parse(sent[1].data).username).toBe('abebe');
+  });
+});
+
+describe('api client — ingestion jobs & search strategy (Phase 3)', () => {
+  it('uploads return the 202 job reference unchanged', async () => {
+    nextResponse = { status: 202, data: { jobId: 5, status: 'QUEUED', serverName: 'nib-t24-core01', fileName: 'a.log' } };
+    const res = await logsApi.uploadLogFile(new File(['x'], 'a.log'), 'nib-t24-core01');
+    expect(res.status).toBe(202);
+    expect(res.data.jobId).toBe(5);
+  });
+
+  it('omits serverName when none is chosen (server detected from the file name)', async () => {
+    await logsApi.uploadLogFile(new File(['x'], 'wso2.log'), '');
+    expect(sent[0].data.has('serverName')).toBe(false);
+  });
+
+  it('job status and job list endpoints', async () => {
+    await ingestionApi.getJob(12);
+    await ingestionApi.listJobs({ page: 0, size: 10, status: 'RUNNING' });
+    expect(sent[0].url).toBe('/ingestion/jobs/12');
+    expect(sent[1].url).toBe('/ingestion/jobs');
+    expect(sent[1].params).toEqual({ page: 0, size: 10, status: 'RUNNING' });
+  });
+
+  it('security: job ids are URL-encoded', async () => {
+    await ingestionApi.getJob('1/../../users');
+    expect(sent[0].url).toBe('/ingestion/jobs/1%2F..%2F..%2Fusers');
+  });
+
+  it('searchIn is forwarded to the list and the export', async () => {
+    await logsApi.getLogs({ page: 0, size: 20, search: 'TX-1', searchIn: 'TRANSACTION' });
+    await logsApi.exportCsv({ search: 'TX-1', searchIn: 'TRANSACTION' });
+    expect(sent[0].params).toMatchObject({ searchIn: 'TRANSACTION' });
+    expect(sent[1].url).toBe('/logs/export');
+    expect(sent[1].params).toEqual({ search: 'TX-1', searchIn: 'TRANSACTION' });
+  });
+
+  it('getErrorCode reads the standard error body', async () => {
+    nextResponse = { status: 409, data: { status: 409, code: 'DUPLICATE_FILE', error: 'Conflict', message: 'dup' } };
+    const err = await logsApi.uploadLogFile(new File(['x'], 'a.log'), 'n').catch((e) => e);
+    expect(getErrorCode(err)).toBe('DUPLICATE_FILE');
+    expect(getErrorCode(new Error('network'))).toBeNull();
+    expect(getErrorCode({ response: { data: { code: 42 } } })).toBeNull();
   });
 });

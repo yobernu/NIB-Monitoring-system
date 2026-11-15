@@ -38,12 +38,15 @@ public class TransactionController {
     private final LogEntryRepository logEntryRepository;
 
     private final com.nibbank.monitor.service.TelemetryTrendService trendService;
+    private final com.nibbank.monitor.service.TelemetryStatsService statsService;
 
     public TransactionController(TransactionTraceRepository traceRepository,
                                  TransactionHopRepository hopRepository,
                                  LogEntryRepository logEntryRepository,
-                                 com.nibbank.monitor.service.TelemetryTrendService trendService) {
+                                 com.nibbank.monitor.service.TelemetryTrendService trendService,
+                                 com.nibbank.monitor.service.TelemetryStatsService statsService) {
         this.trendService = trendService;
+        this.statsService = statsService;
         this.traceRepository = traceRepository;
         this.hopRepository = hopRepository;
         this.logEntryRepository = logEntryRepository;
@@ -70,7 +73,7 @@ public class TransactionController {
         }
 
         if (search != null && !search.isBlank()) {
-            String pattern = "%" + LogController.escapeLike(search.trim().toLowerCase(Locale.ROOT)) + "%";
+            String pattern = "%" + com.nibbank.monitor.persistence.LogSearch.escapeLike(search.trim().toLowerCase(Locale.ROOT)) + "%";
             spec = spec.and((root, query, cb) -> cb.or(
                 cb.like(cb.lower(root.get("transactionId")), pattern, '\\'),
                 cb.like(cb.lower(root.get("sourceAccount")), pattern, '\\'),
@@ -121,21 +124,6 @@ public class TransactionController {
 
     @GetMapping("/stats")
     public ResponseEntity<Map<String, Object>> getTransactionStats() {
-        long total = traceRepository.count();
-        long success = traceRepository.countByStatus("SUCCESS");
-        long failed = traceRepository.countByStatus("FAILED");
-        long inProgress = traceRepository.countByStatus("IN_PROGRESS");
-        Double avgLatency = traceRepository.getAverageLatencySince(LocalDateTime.now().minusHours(24));
-        long totalHops = hopRepository.count();
-
-        Map<String, Object> stats = new HashMap<>();
-        stats.put("totalTransactions", total);
-        stats.put("successCount", success);
-        stats.put("failedCount", failed);
-        stats.put("inProgressCount", inProgress);
-        stats.put("averageLatencyMs", avgLatency != null ? Math.round(avgLatency * 10.0) / 10.0 : 0.0);
-        stats.put("activeHops", totalHops);
-
-        return ResponseEntity.ok(stats);
+        return ResponseEntity.ok(statsService.transactionStats());
     }
 }

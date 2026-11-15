@@ -64,6 +64,15 @@ describe('LogsPage (/logs)', () => {
     await waitFor(() => expect(lastParams()).not.toHaveProperty('search'));
   });
 
+  it('typing quickly sends one debounced request, never one per keystroke', async () => {
+    const user = renderAt('/logs?search=TX-1');
+    await waitFor(() => expect(logsApi.getLogs).toHaveBeenCalledTimes(1));
+    await user.type(screen.getByRole('searchbox', { name: 'Search logs' }), '234');
+    await waitFor(() => expect(lastParams()).toMatchObject({ search: 'TX-1234' }));
+    const searched = logsApi.getLogs.mock.calls.map(([p]) => p.search);
+    expect(searched).toEqual(['TX-1', 'TX-1234']);
+  });
+
   it('mode and business filters are translated into API parameters', async () => {
     const user = renderAt('/logs');
     await waitFor(() => expect(lastParams()).toEqual({ page: 0, size: 20 }));

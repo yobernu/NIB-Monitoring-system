@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  NiB Monitor logging.
+  * Every message and stack trace goes through the PII-masking converters (%maskedMsg / %maskedEx).
+  * dev / test : console only.
+  * other profiles (prod):
+      ${NIB_LOG_DIR}/nib-monitor.log      application log, daily or 50 MB rolls, 30 days, 2 GB cap
+      ${NIB_LOG_DIR}/security-audit.log   SECURITY_AUDIT events (logins, unmasking, exports, admin changes), 365 days
+      console (journald)                   WARN and above
+  Levels are still controlled by logging.level.* in application*.yml.
+-->
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <conversionRule conversionWord="maskedMsg" class="com.nibbank.monitor.logging.PiiMaskingConverter"/>
+    <conversionRule conversionWord="maskedEx" class="com.nibbank.monitor.logging.PiiMaskingThrowableConverter"/>
+
+    <springProperty scope="context" name="LOG_DIR" source="nib.logging.dir" defaultValue="./logs"/>
+    <property name="LINE" value="%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %-5level [%thread] %logger{40} - %maskedMsg%n%maskedEx"/>
+
+    <springProfile name="dev | test">
+        <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+            <encoder>
+                <pattern>${LINE}</pattern>
+                <charset>UTF-8</charset>
+            </encoder>
+        </appender>
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+        </root>
+    </springProfile>
+
+    <springProfile name="!dev &amp; !test">
+        <appender name="APP_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+            <file>${LOG_DIR}/nib-monitor.log</file>
+            <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+                <fileNamePattern>${LOG_DIR}/nib-monitor.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+                <maxFileSize>50MB</maxFileSize>
+                <maxHistory>30</maxHistory>
+                <totalSizeCap>2GB</totalSizeCap>
+            </rollingPolicy>
+            <encoder>
+                <pattern>${LINE}</pattern>
+                <charset>UTF-8</charset>
+            </encoder>
+        </appender>
+
+        <appender name="AUDIT_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+            <file>${LOG_DIR}/security-audit.log</file>
+            <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+                <fileNamePattern>${LOG_DIR}/security-audit.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+                <maxFileSize>50MB</maxFileSize>
+                <maxHistory>365</maxHistory>
+                <totalSizeCap>5GB</totalSizeCap>
+            </rollingPolicy>
+            <encoder>
+                <pattern>${LINE}</pattern>
+                <charset>UTF-8</charset>
+            </encoder>
+        </appender>
+
+        <appender name="JOURNAL" class="ch.qos.logback.core.ConsoleAppender">
+            <filter class="ch.qos.logback.classic.filter.ThresholdFilter">
+                <level>WARN</level>
+            </filter>
+            <encoder>
+                <pattern>${LINE}</pattern>
+                <charset>UTF-8</charset>
+            </encoder>
+        </appender>
+
+        <!-- Audit events go to their own long-retention file and also to the application log -->
+        <logger name="SECURITY_AUDIT" level="INFO">
+            <appender-ref ref="AUDIT_FILE"/>
+        </logger>
+
+        <root level="INFO">
+            <appender-ref ref="APP_FILE"/>
+            <appender-ref ref="JOURNAL"/>
+        </root>
+    </springProfile>
+</configuration>

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Bell, Menu, RefreshCw, Radio } from 'lucide-react';
+import { Bell, Menu, RefreshCw, Radio, Search } from 'lucide-react';
 import { Button, IconButton, SearchInput } from '../components/ui';
 
 /**
@@ -48,6 +48,15 @@ export default function Topbar({ title, onOpenMenu, menuButtonRef, onRefresh, sh
         </form>
 
         <div className="flex items-center gap-1.5 ml-auto md:ml-0">
+          {/* Below md the search field is hidden: keep search one tap away */}
+          <Link
+            to="/logs"
+            aria-label="Search logs"
+            title="Search logs"
+            className="md:hidden inline-flex h-10 w-10 items-center justify-center rounded-xl text-muted hover:text-fg hover:bg-surface-2"
+          >
+            <Search className="w-[18px] h-[18px]" aria-hidden="true" />
+          </Link>
           <IconButton icon={RefreshCw} label="Refresh data" onClick={onRefresh} />
           {showAlerts && (
             <Link
@@ -58,16 +67,20 @@ export default function Topbar({ title, onOpenMenu, menuButtonRef, onRefresh, sh
             >
               <Bell className="w-[18px] h-[18px]" aria-hidden="true" />
               {alertCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-danger text-white text-[10px] font-bold leading-[18px] text-center tabular">
+                <span className="absolute top-1.5 right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-danger text-danger-fg text-[11px] font-bold leading-[18px] text-center tabular">
                   {alertCount > 99 ? '99+' : alertCount}
                 </span>
               )}
             </Link>
           )}
           {showSimulate && (
-            <Button size="sm" variant="secondary" icon={Radio} loading={simulating} onClick={simulate} className="hidden sm:inline-flex">
-              Simulate live
-            </Button>
+            <>
+              <Button size="sm" variant="secondary" icon={Radio} loading={simulating} onClick={simulate} className="hidden sm:inline-flex">
+                Simulate live
+              </Button>
+              {/* compact form on phones so the action stays reachable */}
+              <IconButton icon={Radio} label="Simulate a live transaction" onClick={simulate} disabled={simulating} className="sm:hidden" />
+            </>
           )}
         </div>
       </div>

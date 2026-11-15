@@ -205,10 +205,13 @@ public class ServerNode {
 
     public Double getCpuPercent() { return cpuPercent; }
     public void setCpuPercent(Double cpuPercent) { this.cpuPercent = cpuPercent; }
+
     public Double getMemoryPercent() { return memoryPercent; }
     public void setMemoryPercent(Double memoryPercent) { this.memoryPercent = memoryPercent; }
+
     public Double getDiskPercent() { return diskPercent; }
     public void setDiskPercent(Double diskPercent) { this.diskPercent = diskPercent; }
+    
     public LocalDateTime getMetricsUpdatedAt() { return metricsUpdatedAt; }
     public void setMetricsUpdatedAt(LocalDateTime metricsUpdatedAt) { this.metricsUpdatedAt = metricsUpdatedAt; }
 }

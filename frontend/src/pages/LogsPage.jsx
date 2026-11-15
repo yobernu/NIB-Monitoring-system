@@ -35,12 +35,15 @@ export default function LogsPage() {
         logs={query.logs}
         totalItems={query.totalItems}
         totalPages={query.totalPages}
+        totalCapped={query.totalCapped}
         currentPage={query.page}
         onPageChange={query.goToPage}
         filters={filters}
         onFilterChange={onFilterChange}
         onSelectTx={openTrace}
         loading={query.loading}
+        error={query.error}
+        onRetry={query.reload}
       />
     </>
   );

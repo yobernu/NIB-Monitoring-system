@@ -95,7 +95,7 @@ public class IncidentController {
             if (search.length() > 200) {
                 throw ApiException.badRequest("Search text must be at most 200 characters");
             }
-            String pattern = "%" + LogController.escapeLike(search.trim().toLowerCase(Locale.ROOT)) + "%";
+            String pattern = "%" + com.nibbank.monitor.persistence.LogSearch.escapeLike(search.trim().toLowerCase(Locale.ROOT)) + "%";
             spec = spec.and((root, q, cb) -> cb.or(
                 cb.like(cb.lower(root.get("title")), pattern, '\\'),
                 cb.like(cb.lower(root.get("transactionId")), pattern, '\\'),

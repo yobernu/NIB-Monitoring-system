@@ -7,15 +7,18 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Entity
+@org.hibernate.annotations.DynamicUpdate // ingestion touches a few aggregate columns per chunk
 @Table(name = "transaction_traces", indexes = {
     @Index(name = "idx_tx_trace_id", columnList = "transaction_id", unique = true),
-    @Index(name = "idx_tx_trace_status", columnList = "status"),
+    @Index(name = "idx_tx_trace_status_start", columnList = "status, start_time"),
     @Index(name = "idx_tx_trace_start_time", columnList = "start_time")
 })
 public class TransactionTrace {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @GeneratedValue(strategy = GenerationType.TABLE, generator = "transaction_traces_ids")
+    @TableGenerator(name = "transaction_traces_ids", table = IdBlocks.TABLE, pkColumnName = IdBlocks.NAME_COLUMN,
+        valueColumnName = IdBlocks.VALUE_COLUMN, pkColumnValue = "transaction_traces", allocationSize = IdBlocks.BLOCK_SIZE)
     private Long id;
 
     @Column(name = "transaction_id", nullable = false, unique = true, length = 100)

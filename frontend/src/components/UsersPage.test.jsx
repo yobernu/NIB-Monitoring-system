@@ -404,3 +404,30 @@ describe('UsersPage — role edit & delete', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('still assigned to 2 users');
   });
 });
+
+describe('UsersPage — split dialogs keep no stale state', () => {
+  it('a cancelled "Add staff account" form is not pre-filled (no temporary password left behind)', async () => {
+    const user = userEvent.setup();
+    render(<UsersPage />);
+    await rowOf('tiruwork');
+    await user.click(screen.getByRole('button', { name: /add staff account/i }));
+    await user.type(screen.getByPlaceholderText('e.g. abebe'), 'abebe');
+    await user.type(screen.getByPlaceholderText('Temporary password'), 'Temp#Pass2026');
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /add staff account/i }));
+    expect(screen.getByPlaceholderText('e.g. abebe')).toHaveValue('');
+    expect(screen.getByPlaceholderText('Temporary password')).toHaveValue('');
+  });
+
+  it('the roles tab lists role cards with their member counts', async () => {
+    const user = userEvent.setup();
+    render(<UsersPage />);
+    await rowOf('tiruwork');
+    await user.click(screen.getByRole('tab', { name: /roles/i }));
+    const panel = screen.getByRole('tabpanel', { name: 'Roles' });
+    expect(within(panel).getAllByRole('listitem')).toHaveLength(4);
+    expect(within(panel).getAllByText('1 user')).toHaveLength(2);
+  });
+});

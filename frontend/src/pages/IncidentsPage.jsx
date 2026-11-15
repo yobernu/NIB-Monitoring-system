@@ -2,11 +2,26 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { AlertOctagon, CheckCircle2, ClipboardList, Plus, Search, Siren } from 'lucide-react';
 import {
-  Button, Card, EmptyState, PageHeader, Pagination, SearchInput, Select, SeverityBadge, Skeleton, StatCard,
-  Table, TBody, TD, TH, THead, TR,
+  Button,
+  Card,
+  EmptyState,
+  PageHeader,
+  Pagination,
+  SearchInput,
+  Select,
+  SeverityBadge,
+  Skeleton,
+  StatCard,
+  Table,
+  TBody,
+  TD,
+  TH,
+  THead,
+  TR,
+  ErrorState,
+  StaleDataNotice,
 } from '../components/ui';
 import { incidentsApi, getErrorMessage } from '../api/client';
-import { useToast } from '../components/Toast';
 import { useAuth } from '../auth/AuthContext';
 import { PERMISSIONS } from '../auth/permissions';
 import { useTelemetry, useVisiblePolling } from '../state/TelemetryProvider';
@@ -33,7 +48,6 @@ const capitalize = (s) => s.charAt(0) + s.slice(1).toLowerCase();
 
 /** /incidents — tracked incident workflow (ALERTS_MANAGE). `?open={id}` opens an incident's detail sheet. */
 export default function IncidentsPage() {
-  const toast = useToast();
   const { can } = useAuth();
   const canManage = can(PERMISSIONS.ALERTS_MANAGE);
   const { servers, refreshAll, version } = useTelemetry();
@@ -46,6 +60,7 @@ export default function IncidentsPage() {
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [error, setError] = useState(null);
   const requestSeq = useRef(0);
 
   const openParam = searchParams.get('open');
@@ -68,13 +83,16 @@ export default function IncidentsPage() {
           totalPages: Number(body.totalPages) || 1,
         });
         if (summaryRes?.data) setSummary(summaryRes.data);
+        setError(null);
       } catch (err) {
-        if (!silent) toast.error('Could not load incidents: ' + getErrorMessage(err));
+        if (seq !== requestSeq.current) return;
+        // the last good list stays on screen; the reason is shown with a Retry action
+        if (!silent) setError(getErrorMessage(err, 'Incidents could not be loaded.'));
       } finally {
         if (seq === requestSeq.current && !silent) setLoading(false);
       }
     },
-    [toast]
+    []
   );
 
   useEffect(() => {
@@ -176,6 +194,10 @@ export default function IncidentsPage() {
           </div>
         </div>
 
+        {error && data.incidents.length > 0 && (
+          <StaleDataNotice className="mx-5 mt-4" message={error} retrying={loading} onRetry={() => load(page, filters)} />
+        )}
+
         <Table caption="Incidents">
           <THead>
             <tr>
@@ -200,7 +222,15 @@ export default function IncidentsPage() {
                 </tr>
               ))}
 
-            {!showSkeleton && incidents.length === 0 && (
+            {!showSkeleton && incidents.length === 0 && error && (
+              <tr>
+                <td colSpan={6}>
+                  <ErrorState title="Incidents could not be loaded" message={error} onRetry={() => load(page, filters)} />
+                </td>
+              </tr>
+            )}
+
+            {!showSkeleton && incidents.length === 0 && !error && (
               <tr>
                 <td colSpan={6}>
                   <EmptyState
@@ -214,7 +244,12 @@ export default function IncidentsPage() {
 
             {!showSkeleton &&
               incidents.map((inc) => (
-                <TR key={inc.id} onClick={() => openIncident(inc.id)} selected={inc.id === openId}>
+                <TR
+                  key={inc.id}
+                  onClick={() => openIncident(inc.id)}
+                  selected={inc.id === openId}
+                  label={`Open incident #${inc.id}: ${inc.title || 'Untitled incident'}`}
+                >
                   <TD className="min-w-[16rem]">
                     <button
                       type="button"

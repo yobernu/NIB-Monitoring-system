@@ -395,3 +395,49 @@ describe('LogViewer — CSV export via the backend (FR-5)', () => {
     await waitFor(() => expect(clickedDownloads).toHaveLength(1));
   });
 });
+
+describe('LogViewer — Phase 3 search strategy, capped totals and errors', () => {
+  it('"Search in" offers the four strategies, emits searchIn and adapts the placeholder and hint', async () => {
+    const { user, onFilterChange } = setup();
+    const searchIn = screen.getByRole('combobox', { name: 'Search in' });
+    expect(within(searchIn).getAllByRole('option').map((o) => o.value)).toEqual(['AUTO', 'TEXT', 'TRANSACTION', 'CUSTOMER']);
+    expect(searchIn).toHaveDisplayValue('Auto');
+    const box = screen.getByRole('searchbox', { name: 'Search logs' });
+    expect(box).toHaveAccessibleDescription(/an ID with digits matches transaction, account or phone/i);
+
+    await user.selectOptions(searchIn, 'CUSTOMER');
+    expect(onFilterChange).toHaveBeenCalledWith('searchIn', 'CUSTOMER');
+  });
+
+  it('reflects a non-default strategy', () => {
+    setup({ filters: { ...defaultFilters, searchIn: 'TRANSACTION' } });
+    expect(screen.getByRole('combobox', { name: 'Search in' })).toHaveDisplayValue('Transaction ID');
+    expect(screen.getByRole('searchbox', { name: 'Search logs' })).toHaveAttribute('placeholder', 'Transaction ID or prefix...');
+  });
+
+  it('a capped total is shown as a lower bound', () => {
+    setup({ totalItems: 10000, totalPages: 500, totalCapped: true });
+    expect(screen.getByText(/10,000\+ records/)).toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: 'Pagination' })).toHaveTextContent('of 10,000+ logs');
+  });
+
+  it('an exact total has no "+"', () => {
+    setup({ totalItems: 45 });
+    expect(screen.getByText(/^45 records/)).toBeInTheDocument();
+  });
+
+  it('shows why the last query failed', () => {
+    setup({ error: 'Search terms must have at least 3 characters' });
+    expect(screen.getByRole('alert')).toHaveTextContent('Search terms must have at least 3 characters');
+  });
+
+  it('the export uses the same search strategy as the table', async () => {
+    logsApi.exportCsv.mockResolvedValue({ data: new Blob(['x']), headers: {} });
+    URL.createObjectURL = vi.fn(() => 'blob:x');
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const { user } = setup({ filters: { ...defaultFilters, search: '+251911223344', searchIn: 'CUSTOMER' } }, PERSONAS.operator);
+    await user.click(screen.getByRole('button', { name: /export csv/i }));
+    await waitFor(() => expect(logsApi.exportCsv).toHaveBeenCalledWith({ search: '+251911223344', searchIn: 'CUSTOMER' }));
+  });
+});

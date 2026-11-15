@@ -78,6 +78,7 @@ public class TelemetryTrendService {
     }
 
     @Transactional(readOnly = true)
+    @org.springframework.cache.annotation.Cacheable(cacheNames = com.nibbank.monitor.config.CacheConfig.LOG_TREND, key = "#range", sync = true)
     public Series<LogPoint> logVolume(Range range) {
         List<LocalDateTime> buckets = buckets(range);
         Map<LocalDateTime, long[]> counts = new LinkedHashMap<>(); // info, warn, error, critical
@@ -103,6 +104,7 @@ public class TelemetryTrendService {
     }
 
     @Transactional(readOnly = true)
+    @org.springframework.cache.annotation.Cacheable(cacheNames = com.nibbank.monitor.config.CacheConfig.TX_TREND, key = "#range", sync = true)
     public Series<TxPoint> transactionOutcomes(Range range) {
         List<LocalDateTime> buckets = buckets(range);
         Map<LocalDateTime, long[]> counts = new LinkedHashMap<>(); // success, failed, inProgress, other, latencySum, latencyCount

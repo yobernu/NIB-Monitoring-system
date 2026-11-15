@@ -7,7 +7,8 @@ import { useToast } from './Toast';
 import { useAuth } from '../auth/AuthContext';
 import { PERMISSIONS } from '../auth/permissions';
 import {
-  Badge, Button, Card, EmptyState, PageHeader, Pagination, SearchInput, Select, SeverityBadge, Skeleton, StatCard,
+  Badge, Button, Card, EmptyState, ErrorState, PageHeader, Pagination, SearchInput, Select, SeverityBadge, Skeleton,
+  StaleDataNotice, StatCard,
 } from './ui';
 
 const PAGE_SIZE = 15;
@@ -44,6 +45,7 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
   const [unacknowledged, setUnacknowledged] = useState(null);
   const [loading, setLoading] = useState(false);
   const [actionLoading, setActionLoading] = useState(null);
+  const [loadError, setLoadError] = useState(null);
   const toast = useToast();
   const { can } = useAuth();
   const canManage = can(PERMISSIONS.ALERTS_MANAGE);
@@ -88,7 +90,10 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
           setUnacknowledged(typeof res.data.unacknowledgedCount === 'number' ? res.data.unacknowledgedCount : null);
         }
       }
+      setLoadError(null);
     } catch (err) {
+      // keep the last good list; a failed background poll only replaces an earlier error message
+      if (!silent || loadError) setLoadError(getErrorMessage(err, 'Alerts could not be loaded.'));
       console.error('Failed to fetch paginated alerts:', err);
     } finally {
       if (!silent) setLoading(false);
@@ -259,6 +264,15 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
           </div>
         </div>
 
+        {loadError && safeAlerts.length > 0 && (
+          <StaleDataNotice
+            className="mx-5 mt-4"
+            message={loadError}
+            retrying={loading}
+            onRetry={() => fetchAlerts(currentPage, filterSeverity, filterStatus, search)}
+          />
+        )}
+
         {/* List */}
         {loading && safeAlerts.length === 0 ? (
           <div className="divide-y divide-line" aria-busy="true">
@@ -270,6 +284,12 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
               </div>
             ))}
           </div>
+        ) : safeAlerts.length === 0 && loadError ? (
+          <ErrorState
+            title="Alerts could not be loaded"
+            message={loadError}
+            onRetry={() => fetchAlerts(currentPage, filterSeverity, filterStatus, search)}
+          />
         ) : safeAlerts.length === 0 ? (
           <EmptyState
             icon={CheckCircle2}

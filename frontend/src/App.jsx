@@ -8,6 +8,7 @@ import { RequireAuth, RequireTab } from './layout/RequireAuth';
 import LoginPage from './components/LoginPage';
 import NotFoundPage from './pages/NotFoundPage';
 import { Skeleton } from './components/ui';
+import BackendUnreachableBanner from './components/BackendUnreachableBanner';
 
 // Route-level code splitting: each page (and heavy deps such as the chart library) loads on demand
 const OverviewPage = lazy(() => import('./pages/OverviewPage'));
@@ -85,6 +86,7 @@ export default function App() {
     <BrowserRouter>
       <ThemeProvider>
         <ToastProvider>
+          <BackendUnreachableBanner />
           <SessionProvider>
             <AppRoutes />
           </SessionProvider>

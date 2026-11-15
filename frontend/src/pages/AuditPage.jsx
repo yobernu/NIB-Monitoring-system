@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FileLock2, Filter, RotateCcw } from 'lucide-react';
 import {
-  Badge, Button, Card, EmptyState, Field, Input, PageHeader, Pagination, Skeleton, Table, TBody, TD, TH, THead, TR,
+  Badge, Button, Card, EmptyState, ErrorState, Field, Input, PageHeader, Pagination, Skeleton, StaleDataNotice, Table, TBody,
+  TD, TH, THead, TR,
 } from '../components/ui';
 import { auditApi, getErrorMessage } from '../api/client';
-import { useToast } from '../components/Toast';
 import { useTelemetry } from '../state/TelemetryProvider';
 
 export const AUDIT_PAGE_SIZE = 20;
@@ -31,13 +31,13 @@ const formatTime = (value) => (value ? String(value).replace('T', ' ').substring
  * Every unmask writes a row server-side; this page can only filter and read them.
  */
 export default function AuditPage() {
-  const toast = useToast();
   const { version } = useTelemetry();
   const [draft, setDraft] = useState({ ...EMPTY_FILTERS });
   const [applied, setApplied] = useState({ ...EMPTY_FILTERS });
   const [page, setPage] = useState(0);
   const [data, setData] = useState({ auditLogs: [], totalItems: 0, totalPages: 1 });
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
   const requestSeq = useRef(0);
 
   const load = useCallback(
@@ -53,13 +53,14 @@ export default function AuditPage() {
           totalItems: Number(body.totalItems) || 0,
           totalPages: Number(body.totalPages) || 1,
         });
+        setError(null);
       } catch (err) {
-        if (seq === requestSeq.current) toast.error('Could not load the PII audit log: ' + getErrorMessage(err));
+        if (seq === requestSeq.current) setError(getErrorMessage(err, 'The PII audit log could not be loaded.'));
       } finally {
         if (seq === requestSeq.current) setLoading(false);
       }
     },
-    [toast]
+    []
   );
 
   useEffect(() => {
@@ -146,6 +147,10 @@ export default function AuditPage() {
           </Badge>
         </div>
 
+        {error && rows.length > 0 && (
+          <StaleDataNotice className="mx-5 mb-4" message={error} retrying={loading} onRetry={() => load(page, applied)} />
+        )}
+
         <Table caption="PII access records">
           <THead>
             <tr>
@@ -170,7 +175,15 @@ export default function AuditPage() {
                 </tr>
               ))}
 
-            {!showSkeleton && rows.length === 0 && (
+            {!showSkeleton && rows.length === 0 && error && (
+              <tr>
+                <td colSpan={7}>
+                  <ErrorState title="The PII audit log could not be loaded" message={error} onRetry={() => load(page, applied)} />
+                </td>
+              </tr>
+            )}
+
+            {!showSkeleton && rows.length === 0 && !error && (
               <tr>
                 <td colSpan={7}>
                   <EmptyState

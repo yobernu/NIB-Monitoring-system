@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { AlertTriangle, ArrowRight, Eye, EyeOff, Info, Lock, LogOut, ShieldCheck, User, ScanEye } from 'lucide-react';
-import logo from '../assets/nib-official-logo.jpg';
+import logo from '../assets/nib-official-logo.png';
 import NibMark from './brand/NibMark';
 import { Button, Card, Field, IconButton, Input } from './ui';
 import { authApi, getErrorMessage } from '../api/client';
@@ -62,15 +62,26 @@ export default function LoginPage({ onLoginSuccess, notice = null }) {
   return (
     <div className="min-h-screen bg-canvas text-fg lg:grid lg:grid-cols-2">
       {/* Brand panel (desktop) */}
-      <aside className="relative hidden lg:flex flex-col justify-between overflow-hidden bg-primary text-primary-fg p-12 xl:p-16">
+      <aside className="relative hidden lg:flex flex-col justify-between overflow-hidden bg-brand text-white p-12 xl:p-16">
         <div aria-hidden="true" className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-accent/20" />
         <div aria-hidden="true" className="pointer-events-none absolute -left-16 bottom-10 h-56 w-56 rounded-full bg-accent/10" />
 
+        {/* <div className="relative">
+          <div className="inline-flex rounded-2xl bg-white p-2 shadow-pop">
+            <img src={logo} alt="Nib International Bank" className="h-auto w-full" />
+          </div>
+        </div> */}
+
         <div className="relative">
-          <div className="inline-flex rounded-2xl bg-white p-3 shadow-pop">
-            <img src={logo} alt="Nib International Bank" className="h-20 w-auto" />
+          <div className="w-full rounded-2xl bg-white p-46 shadow-pop">
+            <img 
+              src={logo} 
+              alt="Nib International Bank" 
+              className="w-full h-auto object-contain" 
+            />
           </div>
         </div>
+
 
         <div className="relative max-w-md">
           <p className="text-sm font-medium uppercase tracking-wider text-accent">Nib International Bank</p>
@@ -90,7 +101,7 @@ export default function LoginPage({ onLoginSuccess, notice = null }) {
           </ul>
         </div>
 
-        <p className="relative text-xs text-white/60">© Nib International Bank S.C. · Authorized personnel only</p>
+        <p className="relative text-xs text-white/75">© Nib International Bank S.C. · Authorized personnel only</p>
       </aside>
 
       {/* Sign-in form */}

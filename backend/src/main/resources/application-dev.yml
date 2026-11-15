@@ -28,3 +28,10 @@ nib:
       master-key: ${NIB_AES_MASTER_KEY:6e69622d62616e6b2d7365637572652d6b65792d323032362d61657332353621}
     cors:
       allowed-origins: http://localhost:5173,http://localhost:5174,http://127.0.0.1:5173,http://127.0.0.1:5174
+
+# API documentation for developers: /swagger-ui.html and /v3/api-docs (never enabled in production)
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true

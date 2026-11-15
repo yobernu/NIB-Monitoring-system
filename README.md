@@ -1,74 +1,46 @@
-# Nib Bank - Log Monitoring and Transaction Correlation System
+# NiB Monitor — Log Monitoring and Transaction Correlation
 
-Enterprise-grade, full-stack Log Monitoring and Multi-Hop Transaction Correlation platform designed for **Nib Bank (S.C.)**.
+Log monitoring, multi-hop transaction tracing and PII-protected investigation for **Nib International Bank**.
+Version 1.0.0 — **pre-production, pending UAT sign-off** (see `docs/UAT_PLAN.md`).
 
----
-
-## 🏛️ System Architecture & Technology Stack
-
-- **Backend**: Java 21, Spring Boot 3.3.4, Spring Data JPA, Spring Security with Dynamic RBAC, JJWT, JavaMail
-- **Database**: MySQL (Production profile `mysql`) / Embedded H2 with MySQL dialect compatibility (Zero-config development profile `dev`)
-- **Encryption**: AES-256-GCM (Galois/Counter Mode) authenticated encryption for secrets at rest
-- **Frontend**: React 18, React Router, Vite, Tailwind CSS (design tokens, light/dark themes), Recharts, Lucide Icons, Axios — Nib Brown `#6B3410` primary, Nib Gold `#F2A900` accent
-
----
-
-## 🚀 Key Features
-
-### 1. Heterogeneous Log Ingestion & Parsing Engine
-- **Pipe-Delimited Parser**: Ingests Nib SuperApp API logs:
-  `TIMESTAMP | LEVEL | SERVER | SERVICE | TX_ID | PHONE | ACCOUNT | AMOUNT | MESSAGE [| EXCEPTION]`
-- **XML / Bracketed Parser**: Ingests WSO2 Enterprise Service Bus & EthSwitch IPS Gateway logs:
-  `[TIMESTAMP] [LEVEL] [SERVER] [SERVICE] <TransactionId>...</TransactionId><SenderAccount>...</SenderAccount>...`
-- **Standard Parser**: Ingests Temenos T24 Core Banking ledger postings and infrastructure logs.
-- **Multipart Log File Upload**: `POST /api/logs/upload` allows operators to upload `.log` files directly to designated server nodes.
-- **Scheduled Background Directory Watcher**: Automated `@Scheduled` watcher continuously scans `./data/logs/watch/` for new `.log` files, ingests them into the database, correlates transactions, and archives them to `processed/`.
-- **Graceful Nullable Transaction Attributes**: Handles both financial customer transactions and infrastructure logs without account/phone numbers.
-
-### 2. Multi-Hop Transaction Tracing & Latency Correlation
-- Correlates transactions across distributed server hops:
-  $$\text{SuperApp (Hop 1)} \longrightarrow \text{WSO2 ESB (Hop 2)} \longrightarrow \text{EthSwitch IPS / T24 Core (Hop 3/4)}$$
-- Automatically computes per-hop execution latency (ms) and total end-to-end turnaround time.
-- Identifies intermediate breakdown points (e.g. insufficient funds at T24 or network socket timeout at EthSwitch).
-
-### 3. Server Management & Origin Attribution
-- Dedicated **Servers Page** managing 4 core banking nodes:
-  1. `nib-superapp-srv01` (Nib SuperApp API Gateway)
-  2. `nib-wso2-esb01` (Nib WSO2 Enterprise Service Bus)
-  3. `nib-t24-core01` (Nib Temenos T24 Core Banking)
-  4. `nib-ethswitch-gw01` (Nib EthSwitch IPS Gateway)
-- **Direct Upload Option**: Each server card features an intuitive "Upload Log File" button to parse and attribute files to that node with immediate UI refresh.
-- Explicit server attribution badge on every log entry.
-- Dynamic health states: `ONLINE`, `DEGRADED`, `OFFLINE`.
-
-### 4. User Management & Dynamic RBAC
-- Dedicated **Users Page** with staff directory, role badges, active/disabled status toggles, dynamic role modifier, and "Add Staff Account" modal.
-- **Development personas** (`dev`/`test` profiles only, defined in `application-dev.yml`): `tiruwork` (ADMIN), `emeliya` (OPERATOR), `hilwa` (AUDITOR), `taye` (SUPPORT). They are never created in production, and any production account still using a previously published demo password is forced to change it at next login.
-- **Dynamic Endpoints**:
-  - `GET /api/users`: List all staff accounts with dynamic roles & permissions
-  - `POST /api/users`: Create a new staff account with BCrypt password hashing
-  - `PUT /api/users/{id}/status`: Toggle account active/disabled state
-  - `PUT /api/users/{id}/roles`: Dynamically update/assign roles
-  - `GET /api/roles`: List all system roles and permissions
-
-### 6. Conversational AI Chatbot Assistant
-- Embedded floating drawer widget allowing NOC operators to ask queries in plain English:
-  - *"Trace TX-NIB-10001"* $\rightarrow$ Returns step-by-step multi-hop pipeline and hop latencies.
-  - *"Show server status"* $\rightarrow$ Displays health and volume for the 4 core banking nodes.
-  - *"Show recent errors"* $\rightarrow$ Highlights critical system errors and stack traces.
-  - *"Give me dashboard stats"* $\rightarrow$ Aggregates real-time metrics.
-
-### 7. Automated Alerting & Operations Gateway
-- Severity-based incident management (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`).
-- One-click incident acknowledgement and email dispatch to the bank's NOC operations gateway (`operations@nibbank.et`).
+| Document | For |
+| :--- | :--- |
+| `RAD.md` | Requirements, use cases UC-01…UC-06 and their implementation status |
+| `SDD.md`, `ARCHITECTURE.md`, `TECHNICAL.md` | Design, architecture, data model and API |
+| `UPDATED_USER_GUIDE.md` | Operators, auditors, support desk, administrators |
+| `docs/GO_LIVE_RUNBOOK.md` | First installation and cut-over |
+| `docs/OPERATIONS.md` | Day-2 operations: health, logs, backups, ingestion, upgrades |
+| `docs/SECURITY_REVIEW.md` | Security checklist with the automated test behind each item |
+| `docs/UAT_PLAN.md` | Persona walkthroughs and sign-off |
 
 ---
 
-## 🏃 Running the Application
+## Technology
+
+- **Backend:** Java 21, Spring Boot 3.3, Spring Security (stateless JWT, permission-based RBAC), Spring Data JPA / Hibernate 6, Flyway, Spring Mail, Actuator, Caffeine
+- **Database:** MySQL 8 (dev and production); H2 in MySQL mode for automated tests only
+- **Frontend:** React 18, React Router, Vite, Tailwind CSS (Nib brown/gold design tokens, light and dark themes), Recharts, Axios
+- **Packaging:** one executable JAR (the UI is built into it by `mvn package`), systemd on Linux; nginx TLS reverse proxy
+
+## What it does
+
+- **Ingestion (FR-1):** pipe-delimited (SuperApp), XML-bracketed (WSO2 ESB, EthSwitch IPS) and structured-text (T24) parsers; infrastructure-noise filtering; a directory watcher (`./data/logs/watch/incoming`, per-node sub-folders) and asynchronous uploads with progress, SHA-256 de-duplication and crash-safe resume.
+- **Transaction tracing (FR-2):** correlates the hops of each transaction across nodes, with hop and end-to-end latency computed from the log timestamps and the failure point identified.
+- **Log console (FR-3):** paging, node/level/mode filters, "business transactions only" (a transaction ID and a Nib 7000-series customer account, FR-3.2), full-text and identifier search.
+- **PII protection (FR-4):** account and phone numbers masked in every response, export, alert, e-mail and log file; unmasking requires `PII_DECRYPT` and a written justification and is recorded in an append-only audit ledger (database triggers).
+- **Export (FR-5):** server-side CSV (masked, formula-injection safe, audited).
+- **Alerting & incidents (FR-6):** rules for error bursts, slow transactions and degraded/offline nodes; acknowledgement, honest e-mail dispatch, incident lifecycle with assignment and notes.
+- **Servers (FR-7):** node registry, health, CPU/memory/disk pushed by `deploy/node-metrics-agent.sh`.
+- **Operations assistant (FR-8):** a rule-based (not AI) assistant for transaction traces, alerts, incidents, statistics and ISO 8583 / ISO 20022 code explanations.
+- **Administration:** users, roles and permissions; data retention; health probes.
+
+---
+
+## Running the application
 
 ### Local development (dev profile)
 
-`mvn spring-boot:run` activates the `dev` profile automatically: local MySQL (`root/root` unless overridden), public development secrets, demo personas, simulation enabled, CORS for the Vite dev server.
+`mvn spring-boot:run` activates the `dev` profile automatically: local MySQL (`root/root` unless overridden), public development secrets, demo personas, simulation enabled, CORS for the Vite dev server, and the API description at `/swagger-ui.html`.
 
 ```bash
 # Terminal 1: backend on :8080
@@ -78,20 +50,32 @@ cd backend && mvn spring-boot:run
 cd frontend && npm install && npm run dev
 ```
 
-### Production / on-prem (packaged JAR)
-
-The packaged JAR has **no default secrets**. It refuses to start when a secret is missing, malformed, or equal to a public development value, or when demo seeding is enabled.
+### Build (single JAR)
 
 ```bash
-cd frontend && npm ci && npm run build:embed   # builds the UI and embeds it into backend static resources
-cd ../backend && mvn clean package          # runs the full test suite
-java -jar target/nib-monitor-1.0.0.jar      # with the environment below (e.g. systemd EnvironmentFile, chmod 600)
+cd backend
+mvn clean verify     # tests + JaCoCo gate (>= 70 % line coverage of the service layer), report in target/site/jacoco
+mvn clean package    # builds the React UI (frontend-maven-plugin, Node downloaded into target/node) into the JAR
 ```
+`-Dfrontend.skip=true` builds without the UI; on an offline build server point `-Dfrontend.nodeDownloadRoot=` at an internal Node mirror and configure an npm registry mirror in `frontend/.npmrc`. Built UI assets are never committed.
+
+### Production / on-prem
+
+The JAR has **no default secrets**: it refuses to start when a secret is missing, malformed or a public development value, when demo seeding is enabled, or when Hibernate is allowed to change the schema. The deployment kit is in `deploy/` (systemd unit and environment template, MySQL account scripts, encrypted backup job, nginx TLS proxy, installer); the procedure is in `docs/GO_LIVE_RUNBOOK.md`.
+
+```bash
+sudo deploy/install.sh backend/target/nib-monitor-1.0.0.jar   # creates the service user, folders, unit files
+sudoedit /etc/nib-monitor/nib-monitor.env                      # secrets and settings (mode 600)
+sudo systemctl enable --now nib-monitor
+```
+On Windows Server, run the same JAR as a service with WinSW: `deploy/windows/nib-monitor.xml` (secrets as protected machine environment variables, never in the XML).
 
 | Variable | Required | Notes |
 | :--- | :--- | :--- |
 | `SPRING_PROFILES_ACTIVE` | recommended | `prod` |
-| `SPRING_DATASOURCE_URL` / `_USERNAME` / `_PASSWORD` | yes | Dedicated least-privilege MySQL user (never `root`) |
+| `SPRING_DATASOURCE_URL` / `_USERNAME` / `_PASSWORD` | yes | Runtime account `nib_app`: data access only, never `root` (`deploy/mysql`) |
+| `SERVER_ADDRESS` | recommended | `127.0.0.1`: clients come through the TLS reverse proxy (`deploy/nginx`) |
+| `NIB_LOG_DIR` | recommended | `/var/log/nib-monitor`: `nib-monitor.log` (30 days) and `security-audit.log` (365 days) |
 | `NIB_JWT_SECRET` | yes | `openssl rand -base64 64` (≥ 384 bits, HS384) |
 | `NIB_AES_MASTER_KEY` | yes | `openssl rand -hex 32` (256-bit AES-GCM key) |
 | `NIB_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` / `_EMAIL` | first start only | Creates the first administrator when no account exists; password change is forced at first login. Remove afterwards. |
@@ -106,17 +90,77 @@ java -jar target/nib-monitor-1.0.0.jar      # with the environment below (e.g. s
 | `NIB_ALERT_RULES_ENABLED` | no | Alert rules engine (burst > 5 errors/60 s, latency > 3500 ms, node DEGRADED/OFFLINE); default `true` |
 | `NIB_ALERT_SILENCE_MINUTES` | no | Raise an alert when a node sends no logs for N minutes; `0` (default) disables |
 | `NIB_EXPORT_MAX_ROWS` | no | CSV export cap (default 10,000 rows) |
+| `SPRING_FLYWAY_USER` / `SPRING_FLYWAY_PASSWORD` | recommended | Migration account `nib_migrator` (DDL + TRIGGER), used only for schema migrations at start-up |
+| `NIB_FLYWAY_REPAIR` | one start only | `true` after a failed migration has been fixed: clears the failed entry and retries. Remove it again. |
+| `NIB_INGESTION_SPOOL_DIR` | no | Private working copies of uploaded files while they are ingested (default `./data/spool`); deleted when the job ends. Put it on an encrypted volume. |
+| `NIB_INGESTION_MAX_QUEUED` | no | Uploads that may wait for ingestion before new ones get `503` (default 20) |
+| `NIB_RETENTION_ENABLED` | no | `true` to purge old telemetry nightly at 02:30 (default `false`) |
+| `NIB_RETENTION_LOGS_DAYS` / `_TRACES_DAYS` / `_ALERTS_DAYS` | with retention | Defaults 180 / 180 / 365. The PII audit ledger, incidents and users are never purged. |
 
 **Node metrics agent.** `deploy/node-metrics-agent.sh` runs on each monitored Linux node (cron, every minute) and pushes CPU / memory / disk utilisation to the console. Give each node its own service account holding `SERVERS_MANAGE`; configuration lives in `/etc/nib-monitor/agent.env` (root-only).
 
-Security behaviour in brief: every `/api/**` call needs a JWT and the matching permission; failed logins are rate-limited (5 per account / 15 min); passwords need 12+ characters with upper, lower, digit and symbol; customer PII is masked in every API response and only revealed through the audited unmask workflow (justification required, append-only `pii_audit_logs`, protected by MySQL triggers — see `src/main/resources/db/mysql/pii-audit-immutability.sql`).
+Security behaviour in brief: every `/api/**` call needs a JWT and the matching permission; failed logins are rate-limited (5 per account / 15 min); passwords need 12+ characters with upper, lower, digit and symbol; customer PII is masked in every API response and only revealed through the audited unmask workflow (justification required, append-only `pii_audit_logs`, protected by MySQL triggers installed by migration V2).
+
+### Database schema and upgrades (Flyway)
+
+The schema is owned by versioned migrations in `backend/src/main/resources/db/migration/mysql`; Hibernate only *validates* it (`ddl-auto: validate`), so a mismatch stops the application at start-up instead of silently altering tables.
+
+| Version | Content |
+| :--- | :--- |
+| `V1__baseline` | The schema as it existed before Flyway |
+| `V1_1__upgrade_pre_flyway_schema` | Adds, only where missing, the columns introduced by later releases (no-op on new databases) |
+| `V2__performance_ingestion_jobs_integrity` | PII-audit triggers, pooled key blocks for batched inserts, `ingestion_jobs`, query indexes, the `FULLTEXT` index for log search |
+
+* **New database:** all migrations run on first start.
+* **Existing database (created by an earlier release):** on first start it is *baselined* at V1, then V1.1 and V2 run. Back up first (`mysqldump`); V2 rebuilds the `logs` table to add the full-text index, which takes about a minute per million rows.
+* **Privileges:** migrations need `CREATE, ALTER, INDEX, DROP, TRIGGER` (use `SPRING_FLYWAY_USER`). At runtime the application account needs only `SELECT, INSERT, UPDATE, DELETE`; the V2 triggers reject `UPDATE`/`DELETE` on `pii_audit_logs` for it. `deploy/mysql/` has the account scripts.
+* **Binary logging (MySQL default):** a non-SUPER account may only create the audit triggers with `SET PERSIST log_bin_trust_function_creators = 1;` (included in `deploy/mysql/01-*.sql`). Without it the first start stops with a message naming this fix; after applying it, start once with `NIB_FLYWAY_REPAIR=true`.
+* **Adding a migration:** never edit an applied script; add `V<n>__description.sql` and its H2 mirror under `backend/src/test/resources/db/migration/h2` (enforced by `MigrationParityTest`).
+
+### Ingestion, search and retention
+
+* **Uploads are asynchronous.** `POST /api/logs/upload` stores a private copy, returns `202` with a job id and a background worker ingests it; progress is at `GET /api/ingestion/jobs/{id}` (Servers page → *Recent ingestion jobs*). The same file is never ingested twice for a node (`409 DUPLICATE_FILE`, SHA-256).
+* **Exactly-once, crash-safe.** Lines are written in chunks of 500 in one transaction together with the job's resume point. After a crash or restart, unfinished uploads and watcher files continue after the last committed chunk. Watcher files move `incoming → processing → processed` (or `failed`).
+* **Search** (Logs page *Search in*): words use the MySQL full-text index over message and service name (word prefixes); an ID with digits matches a transaction-ID prefix or an exact account/phone. Look-ups by a customer identifier are written to the security audit log. Totals above 10,000 are shown as "10,000+".
+* **Retention** is opt-in (`NIB_RETENTION_ENABLED`). Admins can review the policy and run a purge from `GET/POST /api/admin/retention[/run]`; every run is audited.
+
+**MySQL sizing.** Give InnoDB enough memory to keep the hot indexes cached: `innodb_buffer_pool_size` ≥ 2 GB per million stored log lines (the default 128 MB is far too small), keep `innodb_flush_log_at_trx_commit=1` for durability, and use `utf8mb4`.
+
+### Health and logs
+
+* `GET /actuator/health` (public) returns only `UP`/`DOWN`; an administrator's token adds the components `db`, `diskSpace`, `logWatcher`, `ingestion`. `/actuator/health/liveness`, `/actuator/health/readiness` and `/actuator/info` are public; every other actuator endpoint is closed.
+* Log files rotate daily or at 50 MB; every line passes a masking converter so customer phone and account numbers never reach a log file. Security events (logins, password changes, unmasking, exports, uploads, admin changes, purges) also go to `security-audit.log`.
 
 ---
 
-## 🧪 Running Automated Tests
+## Automated tests
 
 ```bash
-cd backend && mvn clean test     # in-memory H2 (MySQL mode); never touches the real database
+cd backend && mvn clean test     # in-memory H2 (MySQL mode) built by the Flyway H2 mirror; never touches the real database
 cd frontend && npm test && npm run lint
 ```
-Covers parsers, ingestion, correlation, RBAC for every role, JWT/session revocation, lockout, password policy, PII masking and audited unmasking, error handling, security headers, and the UI permission gating.
+
+MySQL-only checks (FULLTEXT search, triggers, batching, migrations) and the load test run against a **scratch** schema of your choice — they delete telemetry rows in it:
+
+```bash
+cd backend
+NIB_IT_MYSQL_URL='jdbc:mysql://localhost:3306/nib_it?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC' \
+  mvn test -Dtest=MySqlCompatibilityTest
+NIB_LOADTEST_MYSQL_URL='jdbc:mysql://localhost:3306/nib_load?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC' \
+  NIB_LOADTEST_LINES=1000000 mvn test -Dtest=IngestionLoadTest   # report: backend/target/load-test-report.md
+```
+(`NIB_IT_MYSQL_USER` / `NIB_IT_MYSQL_PASSWORD` default to `root` / `root`.)
+
+The backend suite covers parsers, ingestion (chunking, crash resume, concurrency), correlation and latency, alert rules, every `/api` endpoint's authentication and authorisation (`EndpointInventoryTest`), a PII-leak crawl of the whole read API (`PiiLeakCrawlTest`), the RAD use cases UC-01…UC-06 per persona (`UseCaseAcceptanceTest`), migrations, retention, health endpoints and log masking. The frontend suite covers the pages, permission gating, dialogs, accessibility (axe), polling and error states.
+
+### Measured performance (1,000,000 log lines, MySQL 8.0, `IngestionLoadTest`)
+
+| | Result |
+| :--- | :--- |
+| Ingestion | 1,000,000 lines (952,380 stored, 47,620 noise filtered) in 1,013 s ≈ 990 lines/s on a laptop MySQL with the default 128 MB buffer pool (2,400 lines/s at 100k lines, when indexes fit in memory). Peak JVM heap 214 MB. |
+| `/api/logs` pages and filters | p95 6–36 ms (newest page 36 ms, page 200 36 ms, by node 25 ms, ERROR level 17 ms) |
+| Identifier search | transaction prefix p95 10 ms, exact account p95 6 ms |
+| Full-text search | rare word p95 126 ms; a word in ~25 % of all lines p95 2.8 s (all matches must be sorted by time; searches running longer than 10 s are stopped with `422 SEARCH_TOO_BROAD`) |
+| Dashboard aggregates | 0.1–0.6 s uncached; served from a 5-second shared cache (one computation per interval for all viewers) |
+
+With a production-sized buffer pool these figures improve; re-run the load test on the target hardware during UAT.

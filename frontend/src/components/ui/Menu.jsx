@@ -13,8 +13,8 @@ export function Avatar({ name = '', size = 'md', className = '' }) {
 }
 
 /**
- * Accessible dropdown menu (button + role="menu"). Closes on Escape, outside click or selection;
- * arrow keys move between items; focus returns to the trigger.
+ * Accessible dropdown menu (button + role="menu"). Closes on Escape, Tab, outside click or selection;
+ * arrow keys / Home / End move between items; focus returns to the trigger on Escape and selection.
  * items: [{ id, label, icon?, onSelect, tone? }]
  */
 export function DropdownMenu({ trigger, items, align = 'right', label = 'Menu', placement = 'bottom' }) {
@@ -41,9 +41,16 @@ export function DropdownMenu({ trigger, items, align = 'right', label = 'Menu', 
 
   const onKeyDown = (e) => {
     const idx = itemRefs.current.indexOf(document.activeElement);
+    if (!open) return;
     if (e.key === 'Escape') {
       e.stopPropagation();
       close();
+    } else if (e.key === 'Tab') {
+      // menus do not trap focus: Tab leaves the menu and closes it
+      setOpen(false);
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      itemRefs.current[e.key === 'Home' ? 0 : items.length - 1]?.focus();
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       itemRefs.current[(idx + 1) % items.length]?.focus();
@@ -82,7 +89,7 @@ export function DropdownMenu({ trigger, items, align = 'right', label = 'Menu', 
                 type="button"
                 role="menuitem"
                 onClick={() => {
-                  setOpen(false);
+                  close();
                   item.onSelect?.();
                 }}
                 className={cx(
