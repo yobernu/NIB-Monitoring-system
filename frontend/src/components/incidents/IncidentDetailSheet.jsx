@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ArrowLeftRight, BellRing, Lock, MessageSquarePlus, ScrollText, Siren, StickyNote, UserRound } from 'lucide-react';
 import Modal from '../Modal';
-import { Badge, Button, EmptyState, Field, LevelBadge, Select, SeverityBadge, Skeleton, StatusBadge, Textarea } from '../ui';
+import { Badge, Button, EmptyState, ErrorState, Field, LevelBadge, Select, SeverityBadge, Skeleton, StatusBadge, Textarea } from '../ui';
 import { incidentsApi, getErrorMessage } from '../../api/client';
 import { useToast } from '../Toast';
 import { useAuth } from '../../auth/AuthContext';
@@ -45,6 +45,7 @@ export default function IncidentDetailSheet({ incidentId, onClose, onChanged }) 
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [loadError, setLoadError] = useState(null);
   const [assignees, setAssignees] = useState([]);
   const [busy, setBusy] = useState(null);
   const [note, setNote] = useState('');
@@ -54,20 +55,29 @@ export default function IncidentDetailSheet({ incidentId, onClose, onChanged }) 
       const res = await incidentsApi.getIncident(incidentId);
       setDetail(res?.data || null);
       setNotFound(!res?.data?.incident);
+      setLoadError(null);
     } catch (err) {
       if (err?.response?.status === 404) {
         setNotFound(true);
       } else {
-        toast.error('Could not load incident: ' + getErrorMessage(err));
+        // a failure is not "not found": say what happened and offer a retry
+        setLoadError(getErrorMessage(err, 'The incident could not be loaded.'));
       }
     } finally {
       setLoading(false);
     }
-  }, [incidentId, toast]);
+  }, [incidentId]);
+
+  const retryLoad = () => {
+    setLoading(true);
+    setLoadError(null);
+    load();
+  };
 
   useEffect(() => {
     setLoading(true);
     setNotFound(false);
+    setLoadError(null);
     setDetail(null);
     setNote('');
     load();
@@ -156,6 +166,8 @@ export default function IncidentDetailSheet({ incidentId, onClose, onChanged }) 
           <Skeleton className="h-24 w-full rounded-xl" />
           <Skeleton className="h-32 w-full rounded-xl" />
         </div>
+      ) : loadError && !incident ? (
+        <ErrorState title="Incident could not be loaded" message={loadError} onRetry={retryLoad} />
       ) : notFound || !incident ? (
         <EmptyState icon={Siren} title="Incident not found" description="It may have been removed or you may not have access to it." />
       ) : (

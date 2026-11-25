@@ -134,7 +134,7 @@ describe('AlertsViewer (FR-6.2 / FR-6.3)', () => {
   it('shows the empty state', async () => {
     alertsApi.getAlerts.mockResolvedValue(pageOf([]));
     render(<AlertsViewer />);
-    expect(await screen.findByText(/no active incidents matching/i)).toBeInTheDocument();
+    expect(await screen.findByText(/no alerts match the selected filters/i)).toBeInTheDocument();
   });
 
   it('security: alert text from logs is rendered as plain text (XSS)', async () => {
@@ -206,5 +206,32 @@ describe('AlertsViewer (FR-6.2 / FR-6.3)', () => {
     expect(msg.closest('[data-variant]')).toHaveAttribute('data-variant', 'error');
     const status = screen.getByRole('status', { name: 'Notifications' });
     expect(within(status).queryByText(/dispatched/i)).toBeNull();
+  });
+
+  it('a slow earlier response never overwrites a newer filter result', async () => {
+    let releaseFirst;
+    alertsApi.getAlerts.mockReset()
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseFirst = () => resolve(pageOf([pending])); }))
+      .mockResolvedValueOnce(pageOf([acked]));
+    const user = userEvent.setup();
+    render(<AlertsViewer />);
+    await user.selectOptions(screen.getByDisplayValue('All Severities'), 'HIGH');
+    expect(await screen.findByText(acked.title)).toBeInTheDocument();
+    releaseFirst();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText(pending.title)).toBeNull();
+    expect(screen.getByText(acked.title)).toBeInTheDocument();
+  });
+
+  it('text typed but not submitted is not sent; submitting applies it to later requests too', async () => {
+    const user = userEvent.setup();
+    render(<AlertsViewer />);
+    await screen.findByText(pending.title);
+    await user.type(screen.getByRole('searchbox'), 'timeout');
+    await user.selectOptions(screen.getByDisplayValue('All Severities'), 'CRITICAL');
+    await waitFor(() => expect(alertsApi.getAlerts).toHaveBeenLastCalledWith({ ...base, severity: 'CRITICAL' }));
+    await user.click(screen.getByRole('searchbox'));
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(alertsApi.getAlerts).toHaveBeenLastCalledWith({ ...base, severity: 'CRITICAL', search: 'timeout' }));
   });
 });

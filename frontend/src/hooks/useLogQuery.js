@@ -125,7 +125,8 @@ export function useLogQuery(filters, { size = LOG_PAGE_SIZE, enabled = true, pol
         console.error('Failed to load logs', err);
       } finally {
         inFlight.current -= 1;
-        if (!silent && seq === requestSeq.current) setLoading(false);
+        // The newest request ends the spinner, even a background refresh that superseded a user's request
+        if (seq === requestSeq.current) setLoading(false);
       }
     },
     [enabled, paramsKey]

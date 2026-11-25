@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { AlertOctagon, ArrowRight, CheckCircle2, ScrollText } from 'lucide-react';
-import { transactionsApi } from '../api/client';
+import { transactionsApi, getErrorMessage } from '../api/client';
 import Modal from './Modal';
-import { Badge, Button, LevelBadge, Skeleton, StatusBadge, cx } from './ui';
-import { formatAmount, formatDateTime } from './TransactionLedger';
+import { Badge, Button, ErrorState, LevelBadge, Skeleton, StatusBadge, cx } from './ui';
+import { formatAmount, formatDateTime, formatLatency } from './TransactionLedger';
 
 function Fact({ label, children, mono = false }) {
   return (
@@ -24,24 +24,30 @@ export default function TransactionModal({ trace, onClose, onViewCorrelatedLogs 
   // Hooks run unconditionally (rules of hooks); the null-trace guard comes after them
   const [correlatedLogs, setCorrelatedLogs] = useState([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [logsError, setLogsError] = useState(null);
+  const [logsAttempt, setLogsAttempt] = useState(0);
 
   useEffect(() => {
     if (!trace?.transactionId) return undefined;
     let cancelled = false;
     setLoadingLogs(true);
+    setLogsError(null);
     transactionsApi
       .getCorrelatedLogs(trace.transactionId)
       .then((res) => {
         if (!cancelled) setCorrelatedLogs(Array.isArray(res?.data) ? res.data : []);
       })
-      .catch((err) => console.error('Failed to load correlated logs', err))
+      .catch((err) => {
+        // an error is not "no correlated entries"
+        if (!cancelled) setLogsError(getErrorMessage(err, 'The correlated log entries could not be loaded.'));
+      })
       .finally(() => {
         if (!cancelled) setLoadingLogs(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [trace]);
+  }, [trace, logsAttempt]);
 
   if (!trace) return null;
 
@@ -91,7 +97,7 @@ export default function TransactionModal({ trace, onClose, onViewCorrelatedLogs 
         </div>
         <dl className="grid grid-cols-2 gap-x-6 gap-y-3">
           <Fact label="Amount">{formatAmount(trace.amount, trace.currency)}</Fact>
-          <Fact label="Total latency">{trace.totalLatencyMs ?? 0} ms</Fact>
+          <Fact label="Total latency">{formatLatency(trace.totalLatencyMs)}</Fact>
           <Fact label="Started" mono>{formatDateTime(trace.startTime)}</Fact>
           <Fact label="Ended" mono>{formatDateTime(trace.endTime)}</Fact>
           <Fact label="Channel">{dash(trace.channel)}</Fact>
@@ -164,7 +170,7 @@ export default function TransactionModal({ trace, onClose, onViewCorrelatedLogs 
                     <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
                       <span>{dash(hop.serviceName)}</span>
                       <span>
-                        Latency: <span className="font-semibold text-fg tabular">{`${hop.latencyMs || 0}ms`}</span>
+                        Latency: <span className="font-semibold text-fg tabular">{formatLatency(hop.latencyMs)}</span>
                       </span>
                       {hop.requestTimestamp && <span className="font-mono">{formatDateTime(hop.requestTimestamp)}</span>}
                     </div>
@@ -189,6 +195,8 @@ export default function TransactionModal({ trace, onClose, onViewCorrelatedLogs 
             <Skeleton className="h-10 w-full" />
             <Skeleton className="h-10 w-full" />
           </div>
+        ) : logsError ? (
+          <ErrorState title="Correlated logs could not be loaded" message={logsError} onRetry={() => setLogsAttempt((n) => n + 1)} />
         ) : correlatedLogs.length === 0 ? (
           <p className="text-sm text-muted">No correlated log entries.</p>
         ) : (

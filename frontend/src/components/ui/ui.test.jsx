@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Button, IconButton, Switch, SegmentedControl, Tabs, Pagination, DropdownMenu, Field, Input, StatusBadge, LevelBadge, StatCard } from './index';
 import { Bell } from 'lucide-react';
+import Modal from '../Modal';
 import { getThemePreference, setThemePreference, getSidebarCollapsed, setSidebarCollapsed } from '../../state/preferences';
 
 describe('Button', () => {
@@ -128,5 +129,42 @@ describe('preferences', () => {
     setSidebarCollapsed(true);
     expect(getSidebarCollapsed()).toBe(true);
     expect(Object.keys(localStorage).sort()).toEqual(['nib_pref_sidebar_collapsed', 'nib_pref_theme']);
+  });
+});
+
+describe('Modal + DropdownMenu (Escape)', () => {
+  it('Escape on an open menu inside a dialog closes only the menu; the next Escape closes the dialog', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    render(
+      <Modal title="Edit node" onClose={onClose}>
+        <DropdownMenu label="Actions" items={[{ id: 'a', label: 'First', onSelect: vi.fn() }]} trigger={(p) => <button {...p}>More</button>} />
+      </Modal>
+    );
+    const trigger = screen.getByRole('button', { name: 'More' });
+    await user.click(trigger);
+    expect(screen.getByRole('menuitem', { name: 'First' })).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menuitem', { name: 'First' })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(trigger).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('with two dialogs open, Escape closes only the one holding focus', async () => {
+    const user = userEvent.setup();
+    const outer = vi.fn();
+    const inner = vi.fn();
+    render(
+      <>
+        <Modal title="Outer" onClose={outer}><button type="button">outer button</button></Modal>
+        <Modal title="Inner" onClose={inner}><button type="button">inner button</button></Modal>
+      </>
+    );
+    screen.getByRole('button', { name: 'inner button' }).focus();
+    await user.keyboard('{Escape}');
+    expect(inner).toHaveBeenCalledTimes(1);
+    expect(outer).not.toHaveBeenCalled();
   });
 });

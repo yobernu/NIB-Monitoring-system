@@ -154,6 +154,26 @@ describe('IncidentsPage — list', () => {
     expect(screen.getByTestId('location')).toHaveTextContent(/^\/incidents$/);
   });
 
+  it('a failure to load the incident is reported with Retry, not as "not found"', async () => {
+    incidentsApi.getIncident.mockReset()
+      .mockRejectedValueOnce({ response: { status: 503, data: { message: 'Database unavailable' } } })
+      .mockResolvedValueOnce(detailOf(incident()));
+    const user = userEvent.setup();
+    render('/incidents?open=7');
+    expect(await screen.findByText('Incident could not be loaded')).toBeInTheDocument();
+    expect(screen.queryByText('Incident not found')).toBeNull();
+    await user.click(screen.getByRole('button', { name: /retry/i }));
+    await waitFor(() => expect(incidentsApi.getIncident).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('Incident could not be loaded')).toBeNull();
+  });
+
+  it('summary counts that cannot be loaded are shown as unavailable, not zero', async () => {
+    incidentsApi.getSummary.mockRejectedValue({ response: { status: 500, data: {} } });
+    render();
+    expect(await screen.findAllByText('Counts unavailable')).toHaveLength(4);
+    expect(within(screen.getByTestId('incidents-open')).getByText('—')).toBeInTheDocument();
+  });
+
   it('a ?open= deep link (e.g. from an escalated alert) opens that incident', async () => {
     render('/incidents?open=7');
     const dialog = await sheet();

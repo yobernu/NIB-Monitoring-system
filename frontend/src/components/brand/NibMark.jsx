@@ -2,7 +2,7 @@ import React from 'react';
 
 /**
  * Compact Nib emblem (brown dome, white zigzag, gold disc) for small sizes where the full
- * logo artwork (src/assets/nib-official-logo.jpg) would be illegible.
+ * logo artwork (src/assets/nib-official-logo.png) would be illegible.
  */
 export default function NibMark({ className = 'h-9 w-9', title = 'Nib International Bank' }) {
   return (

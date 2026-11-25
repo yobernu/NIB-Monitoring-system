@@ -14,15 +14,6 @@ import CreateRoleModal from './users/CreateRoleModal';
 import CreateUserModal from './users/CreateUserModal';
 import { Button, Card, ErrorState, IconButton, PageHeader, StaleDataNotice, StatCard, Tabs } from './ui';
 
-const DEFAULT_PERMISSIONS = [
-  { name: 'LOGS_VIEW', description: 'View server logs and transaction records' },
-  { name: 'LOGS_EXPORT', description: 'Export log datasets to CSV/JSON format' },
-  { name: 'SERVERS_MANAGE', description: 'Manage server nodes, view telemetry, inspect health' },
-  { name: 'PII_DECRYPT', description: 'Unmask and inspect sensitive customer PII' },
-  { name: 'ALERTS_MANAGE', description: 'Manage, acknowledge, and resolve security alerts' },
-  { name: 'CHAT_ACCESS', description: 'Access conversational AI chatbot assistant' },
-];
-
 /**
  * Staff & role administration (ROLE_ADMIN). Owns the data and which dialog is open; the table, role cards and
  * dialogs live in ./users/.
@@ -43,14 +34,12 @@ export default function UsersPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [uRes, rRes, pRes] = await Promise.all([
-        usersApi.getUsers(),
-        rolesApi.getRoles(),
-        rolesApi.getPermissions().catch(() => ({ data: [] })),
-      ]);
+      // The permission catalogue comes from the server only: role editing is unavailable rather than offered with an
+      // invented list when it cannot be loaded
+      const [uRes, rRes, pRes] = await Promise.all([usersApi.getUsers(), rolesApi.getRoles(), rolesApi.getPermissions()]);
       setUsers(uRes.data || []);
       setAvailableRoles(rRes.data || []);
-      setAvailablePermissions(pRes.data && pRes.data.length > 0 ? pRes.data : DEFAULT_PERMISSIONS);
+      setAvailablePermissions(Array.isArray(pRes.data) ? pRes.data : []);
       setLoadError(null);
     } catch (err) {
       // the last loaded accounts stay visible; the reason is shown with a Retry action
@@ -93,7 +82,13 @@ export default function UsersPage() {
         actions={
           <>
             <IconButton icon={RefreshCw} label="Refresh users" variant="secondary" onClick={loadData} />
-            <Button variant="secondary" icon={PlusCircle} onClick={() => open('createRole')}>
+            <Button
+              variant="secondary"
+              icon={PlusCircle}
+              onClick={() => open('createRole')}
+              disabled={availablePermissions.length === 0}
+              title={availablePermissions.length === 0 ? 'The permission catalogue is not loaded; refresh first.' : undefined}
+            >
               Create role
             </Button>
             <Button icon={UserPlus} onClick={() => open('createUser')}>
@@ -153,7 +148,7 @@ export default function UsersPage() {
             <RolesPanel
               roles={availableRoles}
               usersWithRole={usersWithRole}
-              onEdit={(r) => open('editRole', r)}
+              onEdit={availablePermissions.length === 0 ? undefined : (r) => open('editRole', r)}
               onDelete={(r) => open('deleteRole', r)}
             />
           </div>

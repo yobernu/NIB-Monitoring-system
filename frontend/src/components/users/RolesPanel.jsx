@@ -26,7 +26,15 @@ export default function RolesPanel({ roles, usersWithRole, onEdit, onDelete }) {
             </div>
             {r.description && <p className="text-sm text-muted mt-2">{r.description}</p>}
             <div className="mt-3 flex items-center gap-2">
-              <Button size="xs" variant="secondary" icon={Pencil} aria-label={`Edit role ${r.name}`} onClick={() => onEdit(r)}>
+              <Button
+                size="xs"
+                variant="secondary"
+                icon={Pencil}
+                aria-label={`Edit role ${r.name}`}
+                disabled={!onEdit}
+                title={onEdit ? undefined : 'The permission catalogue is not loaded; refresh first.'}
+                onClick={() => onEdit?.(r)}
+              >
                 Edit
               </Button>
               <Button
@@ -41,7 +49,7 @@ export default function RolesPanel({ roles, usersWithRole, onEdit, onDelete }) {
                 Delete
               </Button>
             </div>
-            <div className="mt-3 flex flex-wrap gap-1.5" aria-label={`Permissions of ${r.name}`}>
+            <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label={`Permissions of ${r.name}`}>
               {(r.permissions || []).length === 0 ? (
                 <span className="text-xs text-subtle">No permissions</span>
               ) : (

@@ -126,7 +126,9 @@ export default function OverviewPage() {
   const totalTx = num(txStats?.totalTransactions);
   const successRate = totalTx > 0 ? ((num(txStats?.successCount) / totalTx) * 100).toFixed(1) : null;
   const errorsAndCritical = num(stats?.errorCount) + num(stats?.criticalCount);
-  const avgLatency = Math.round(num(txStats?.averageLatencyMs) * 10) / 10;
+  // null when no transaction with a measured latency started in the last 24 hours (not 0 ms)
+  const avgLatency = txStats?.averageLatencyMs === null || txStats?.averageLatencyMs === undefined
+    ? null : Math.round(num(txStats.averageLatencyMs) * 10) / 10;
   const rangeLabel = RANGE_OPTIONS.find((r) => r.value === range)?.label || range;
 
   return (
@@ -168,7 +170,7 @@ export default function OverviewPage() {
         )}
         <StatCard testId="kpi-transactions" label="Transactions" value={fmt(totalTx)} icon={ArrowLeftRight} tone="success"
           footnote={successRate === null ? 'No transactions yet' : `${successRate}% success rate`} />
-        <StatCard testId="kpi-latency" label="Avg latency" value={`${avgLatency} ms`} icon={Timer} tone="info"
+        <StatCard testId="kpi-latency" label="Avg latency" value={avgLatency === null ? '—' : `${avgLatency} ms`} icon={Timer} tone="info"
           footnote="End-to-end, last 24 h" />
         <StatCard testId="kpi-servers" label="Servers online" value={`${onlineNodes} / ${nodeList.length}`} icon={Server} tone="accent"
           footnote={onlineNodes === nodeList.length && nodeList.length > 0 ? 'All nodes healthy' : 'Check degraded nodes'} />

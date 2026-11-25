@@ -58,6 +58,7 @@ export default function IncidentsPage() {
   const [page, setPage] = useState(0);
   const [data, setData] = useState({ incidents: [], totalItems: 0, totalPages: 1 });
   const [summary, setSummary] = useState(null);
+  const [summaryFailed, setSummaryFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState(null);
@@ -73,7 +74,7 @@ export default function IncidentsPage() {
       try {
         const [listRes, summaryRes] = await Promise.all([
           incidentsApi.getIncidents(toIncidentParams(currentFilters, targetPage)),
-          incidentsApi.getSummary().catch(() => null),
+          incidentsApi.getSummary().catch(() => ({ failed: true })),
         ]);
         if (seq !== requestSeq.current) return;
         const body = listRes?.data || {};
@@ -82,14 +83,20 @@ export default function IncidentsPage() {
           totalItems: Number(body.totalItems) || 0,
           totalPages: Number(body.totalPages) || 1,
         });
-        if (summaryRes?.data) setSummary(summaryRes.data);
+        if (summaryRes?.data) {
+          setSummary(summaryRes.data);
+          setSummaryFailed(false);
+        } else if (summaryRes?.failed) {
+          setSummaryFailed(true); // keep the last good counts (if any); never show invented zeros
+        }
         setError(null);
       } catch (err) {
         if (seq !== requestSeq.current) return;
         // the last good list stays on screen; the reason is shown with a Retry action
         if (!silent) setError(getErrorMessage(err, 'Incidents could not be loaded.'));
       } finally {
-        if (seq === requestSeq.current && !silent) setLoading(false);
+        // The newest request ends the spinner, even a background refresh that superseded a user's request
+        if (seq === requestSeq.current) setLoading(false);
       }
     },
     []
@@ -138,6 +145,8 @@ export default function IncidentsPage() {
   const nodes = (Array.isArray(servers) ? servers : []).map(nodeName).filter(Boolean);
   const incidents = data.incidents;
   const s = summary || {};
+  const count = (v) => (summary ? (Number(v) || 0).toLocaleString() : '—');
+  const unavailable = summaryFailed && !summary ? 'Counts unavailable' : null;
   const showSkeleton = loading && incidents.length === 0;
 
   return (
@@ -154,10 +163,10 @@ export default function IncidentsPage() {
       />
 
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
-        <StatCard testId="incidents-open" label="Open" value={(Number(s.open) || 0).toLocaleString()} icon={Siren} tone="danger" footnote="Awaiting investigation" />
-        <StatCard testId="incidents-investigating" label="Investigating" value={(Number(s.investigating) || 0).toLocaleString()} icon={Search} tone="warning" footnote="Being worked on" />
-        <StatCard testId="incidents-resolved" label="Resolved" value={(Number(s.resolved) || 0).toLocaleString()} icon={CheckCircle2} tone="success" footnote={`${(Number(s.closed) || 0).toLocaleString()} closed`} />
-        <StatCard testId="incidents-critical" label="Critical" value={(Number(s.critical) || 0).toLocaleString()} icon={AlertOctagon} tone="critical" footnote={`${(Number(s.high) || 0).toLocaleString()} high severity`} />
+        <StatCard testId="incidents-open" label="Open" value={count(s.open)} icon={Siren} tone="danger" footnote={unavailable || 'Awaiting investigation'} />
+        <StatCard testId="incidents-investigating" label="Investigating" value={count(s.investigating)} icon={Search} tone="warning" footnote={unavailable || 'Being worked on'} />
+        <StatCard testId="incidents-resolved" label="Resolved" value={count(s.resolved)} icon={CheckCircle2} tone="success" footnote={unavailable || `${count(s.closed)} closed`} />
+        <StatCard testId="incidents-critical" label="Critical" value={count(s.critical)} icon={AlertOctagon} tone="critical" footnote={unavailable || `${count(s.high)} high severity`} />
       </div>
 
       <Card padded={false} className="overflow-hidden" aria-label="Incidents">

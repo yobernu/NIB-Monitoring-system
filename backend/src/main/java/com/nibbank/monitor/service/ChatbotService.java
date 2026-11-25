@@ -183,7 +183,9 @@ public class ChatbotService {
         List<TransactionTrace> slowest = traceRepository.findTop5ByStartTimeGreaterThanEqualAndTotalLatencyMsNotNullOrderByTotalLatencyMsDesc(
             LocalDateTime.now().minusHours(24));
         StringBuilder sb = new StringBuilder("### Transaction latency (last 24 hours)\n\n");
-        sb.append(String.format("- **Average end-to-end latency:** %s ms%n", stats.get("averageLatencyMs")));
+        Object avg = stats.get("averageLatencyMs");
+        sb.append(avg == null ? "- **Average end-to-end latency:** no measured transactions\n"
+            : String.format("- **Average end-to-end latency:** %s ms%n", avg));
         if (slowest.isEmpty()) {
             sb.append("- No transactions with a measured latency in the last 24 hours.\n");
         } else {
@@ -275,13 +277,14 @@ public class ChatbotService {
             ### Monitoring summary
             - **Stored log lines:** %,d (INFO %,d · WARN %,d · ERROR %,d · CRITICAL %,d)
             - **Unacknowledged alerts:** %,d
-            - **Transactions:** %,d (success %,d · failed %,d · in progress %,d)
-            - **Average latency (24 h):** %s ms
+            - **Transactions:** %,d (success %,d · failed %,d · in progress %,d · timed out %,d)
+            - **Average latency (24 h):** %s
             """,
             (Long) logs.get("totalLogs"), (Long) logs.get("infoCount"), (Long) logs.get("warnCount"),
             (Long) logs.get("errorCount"), (Long) logs.get("criticalCount"), (Long) logs.get("activeAlerts"),
             (Long) tx.get("totalTransactions"), (Long) tx.get("successCount"), (Long) tx.get("failedCount"),
-            (Long) tx.get("inProgressCount"), tx.get("averageLatencyMs"));
+            (Long) tx.get("inProgressCount"), (Long) tx.get("timedOutCount"),
+            tx.get("averageLatencyMs") == null ? "no measured transactions" : tx.get("averageLatencyMs") + " ms");
         Map<String, Object> res = reply("STATS_SUMMARY", text);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("logs", logs);

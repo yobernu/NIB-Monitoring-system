@@ -42,6 +42,11 @@ export function formatAmount(amount, currency) {
   return `${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency || ''}`.trim();
 }
 
+/** "850 ms", or "—" when no latency was measured (never an invented 0). */
+export function formatLatency(ms) {
+  return ms === null || ms === undefined || ms === '' || Number.isNaN(Number(ms)) ? '—' : `${Number(ms)} ms`;
+}
+
 export function formatDateTime(value) {
   return value ? String(value).replace('T', ' ').substring(0, 19) : '—';
 }
@@ -68,6 +73,7 @@ export default function TransactionLedger({ onSelectTx, onViewLogs }) {
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(false);
   const [stats, setStats] = useState(null);
+  const [statsError, setStatsError] = useState(null);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('ALL');
   const [currentPage, setCurrentPage] = useState(0);
@@ -84,14 +90,20 @@ export default function TransactionLedger({ onSelectTx, onViewLogs }) {
 
       const [txRes, statsRes] = await Promise.all([
         transactionsApi.getTransactions(params),
-        transactionsApi.getStats().catch(() => ({ data: null })),
+        transactionsApi.getStats().catch((err) => ({ data: null, error: err })),
       ]);
 
       setTransactions(txRes.data.transactions || []);
       setCurrentPage(txRes.data.currentPage || 0);
       setTotalPages(txRes.data.totalPages || 1);
       setTotalItems(txRes.data.totalItems || 0);
-      if (statsRes?.data) setStats(statsRes.data);
+      if (statsRes?.data) {
+        setStats(statsRes.data);
+        setStatsError(null);
+      } else {
+        // keep the last good figures (if any) and say they could not be refreshed — never show invented zeros
+        setStatsError(getErrorMessage(statsRes?.error, 'Transaction statistics are unavailable.'));
+      }
       setError(null);
     } catch (err) {
       // keep the last good page on screen and say why the refresh failed
@@ -119,31 +131,37 @@ export default function TransactionLedger({ onSelectTx, onViewLogs }) {
     fetchTransactions(0, search, status);
   };
 
-  const total = stats ? Number(stats.totalTransactions) || 0 : Number(totalItems) || 0;
-  const successCount = stats ? Number(stats.successCount) || 0 : 0;
-  const failedCount = stats ? Number(stats.failedCount) || 0 : 0;
-  const successRate = total > 0 ? Math.round((successCount / total) * 100) : null;
+  const known = stats !== null;
+  const fmt = (v) => (known ? (Number(v) || 0).toLocaleString() : '—');
+  const total = known ? Number(stats.totalTransactions) || 0 : 0;
+  const successCount = known ? Number(stats.successCount) || 0 : 0;
+  const successRate = known && total > 0 ? Math.round((successCount / total) * 100) : null;
+  const avgLatency = known && stats.averageLatencyMs !== null && stats.averageLatencyMs !== undefined ? `${stats.averageLatencyMs} ms` : '—';
+  const unavailable = statsError && !known ? 'Statistics unavailable' : null;
   const showSkeleton = loading && transactions.length === 0;
 
   return (
     <div className="space-y-6">
       {/* KPI strip */}
+      {statsError && known && <StaleDataNotice message={`Statistics could not be refreshed: ${statsError}`} />}
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
-        <StatCard label="Total transactions" value={total.toLocaleString()} icon={ArrowLeftRight} tone="primary" footnote="Correlated across all channels" />
+        <StatCard label="Total transactions" value={fmt(stats?.totalTransactions)} icon={ArrowLeftRight} tone="primary"
+          footnote={unavailable || 'Correlated across all channels'} />
         <StatCard
           label="Successful"
-          value={successCount.toLocaleString()}
+          value={fmt(stats?.successCount)}
           icon={CheckCircle2}
           tone="success"
-          footnote={successRate === null ? 'No transactions yet' : `${successRate}% settlement rate`}
+          footnote={unavailable || (successRate === null ? 'No transactions yet' : `${successRate}% of all transactions`)}
         />
-        <StatCard label="Failed" value={failedCount.toLocaleString()} icon={XCircle} tone="danger" footnote="Rejected or timed out" />
+        <StatCard label="Failed" value={fmt(stats?.failedCount)} icon={XCircle} tone="danger"
+          footnote={unavailable || `${fmt(stats?.timedOutCount)} timed out · ${fmt(stats?.inProgressCount)} in progress`} />
         <StatCard
-          label="Avg latency"
-          value={`${stats?.averageLatencyMs ?? 0} ms`}
+          label="Avg latency (24 h)"
+          value={avgLatency}
           icon={Clock}
           tone="accent"
-          footnote={`${(Number(stats?.activeHops) || 0).toLocaleString()} hops correlated (24 h)`}
+          footnote={unavailable || `${fmt(stats?.activeHops)} hops correlated in total`}
         />
       </div>
 
@@ -255,7 +273,7 @@ export default function TransactionLedger({ onSelectTx, onViewLogs }) {
                   <TD align="right" className="whitespace-nowrap tabular font-medium">{formatAmount(tx.amount, tx.currency)}</TD>
                   <TD className="whitespace-nowrap"><Route tx={tx} /></TD>
                   <TD align="right" className="tabular">{tx.hops?.length || tx.hopCount || 0}</TD>
-                  <TD align="right" className="whitespace-nowrap tabular">{tx.totalLatencyMs ?? 0} ms</TD>
+                  <TD align="right" className="whitespace-nowrap tabular">{formatLatency(tx.totalLatencyMs)}</TD>
                   <TD className="whitespace-nowrap font-mono text-xs text-muted tabular">{formatDateTime(tx.startTime)}</TD>
                   <TD align="right" className="whitespace-nowrap">
                     <div className="inline-flex items-center gap-1.5">

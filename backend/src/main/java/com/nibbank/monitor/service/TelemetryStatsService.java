@@ -72,7 +72,7 @@ public class TelemetryStatsService {
 
     @Cacheable(cacheNames = CacheConfig.TX_STATS, key = "'all'", sync = true)
     public Map<String, Object> transactionStats() {
-        long total = 0, success = 0, failed = 0, inProgress = 0;
+        long total = 0, success = 0, failed = 0, inProgress = 0, timedOut = 0;
         for (Object[] row : traceRepository.countGroupedByStatus()) {
             String status = (String) row[0];
             long count = ((Number) row[1]).longValue();
@@ -83,6 +83,8 @@ public class TelemetryStatsService {
                 failed = count;
             } else if ("IN_PROGRESS".equals(status)) {
                 inProgress = count;
+            } else if ("TIMED_OUT".equals(status)) {
+                timedOut = count;
             }
         }
         Double avgLatency = traceRepository.getAverageLatencySince(LocalDateTime.now().minusHours(24));
@@ -91,7 +93,9 @@ public class TelemetryStatsService {
         stats.put("successCount", success);
         stats.put("failedCount", failed);
         stats.put("inProgressCount", inProgress);
-        stats.put("averageLatencyMs", avgLatency != null ? Math.round(avgLatency * 10.0) / 10.0 : 0.0);
+        stats.put("timedOutCount", timedOut);
+        // null (not 0) when no transaction with a measured latency started in the last 24 hours
+        stats.put("averageLatencyMs", avgLatency != null ? Math.round(avgLatency * 10.0) / 10.0 : null);
         stats.put("activeHops", hopRepository.count());
         return Collections.unmodifiableMap(stats);
     }

@@ -39,7 +39,7 @@ describe('TransactionLedger (FR-2.3)', () => {
     render(<TransactionLedger onSelectTx={vi.fn()} onViewLogs={vi.fn()} />);
     await screen.findByText('TX-NIB-10001');
     expect(screen.getByText('Total transactions').closest('div').parentElement).toHaveTextContent('2');
-    expect(screen.getByText('50% settlement rate')).toBeInTheDocument();
+    expect(screen.getByText('50% of all transactions')).toBeInTheDocument();
     expect(screen.getByText('420 ms')).toBeInTheDocument();
   });
 
@@ -140,8 +140,8 @@ describe('TransactionModal — hop timeline drill-down', () => {
     expect(screen.getByText(/3 hops/i)).toBeInTheDocument();
     expect(screen.getAllByText(/nib-superapp-srv01/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/nib-t24-core01/).length).toBeGreaterThan(0);
-    expect(screen.getByText('12ms')).toBeInTheDocument();
-    expect(screen.getByText('180ms')).toBeInTheDocument();
+    expect(screen.getByText('12 ms')).toBeInTheDocument();
+    expect(screen.getByText('180 ms')).toBeInTheDocument();
     await waitFor(() => expect(transactionsApi.getCorrelatedLogs).toHaveBeenCalledWith('TX-NIB-10001'));
   });
 
@@ -191,5 +191,28 @@ describe('TransactionModal — hop timeline drill-down', () => {
   it('handles a trace with no hops', () => {
     expect(() => render(<TransactionModal trace={{ ...trace, hops: [] }} onClose={vi.fn()} onViewCorrelatedLogs={vi.fn()} />)).not.toThrow();
     expect(screen.getByText(/0 hops/i)).toBeInTheDocument();
+  });
+
+  it('correlated logs that fail to load show an error with Retry, not "no entries"', async () => {
+    transactionsApi.getCorrelatedLogs.mockReset()
+      .mockRejectedValueOnce({ response: { status: 500, data: { message: 'logs down' } } })
+      .mockResolvedValueOnce({ data: [] });
+    const user = userEvent.setup();
+    render(<TransactionModal trace={{ ...trace, status: 'TIMED_OUT', failureReason: 'No final status received within 15 minutes.' }} onClose={vi.fn()} />);
+    expect(await screen.findByText('Correlated logs could not be loaded')).toBeInTheDocument();
+    expect(screen.queryByText('No correlated log entries.')).toBeNull();
+    expect(screen.getByText(/returns to “in progress” if more hops arrive/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /retry/i }));
+    expect(await screen.findByText('No correlated log entries.')).toBeInTheDocument();
+  });
+});
+
+describe('TransactionLedger — statistics', () => {
+  it('unavailable statistics are shown as unavailable, never as zeros', async () => {
+    transactionsApi.getStats.mockRejectedValue({ response: { status: 503, data: { message: 'stats down' } } });
+    render(<TransactionLedger onSelectTx={vi.fn()} onViewLogs={vi.fn()} />);
+    expect(await screen.findAllByText('Statistics unavailable')).toHaveLength(4);
+    expect(screen.queryByText('0 ms')).toBeNull();
+    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(4);
   });
 });

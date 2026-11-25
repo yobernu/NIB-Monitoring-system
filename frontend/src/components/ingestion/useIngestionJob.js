@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ingestionApi, getErrorMessage } from '../../api/client';
+import { connectivity } from '../../api/connectivity';
 import { isTerminalJob } from './jobModel';
 
 export const JOB_POLL_INTERVAL_MS = 1000;
@@ -9,7 +10,8 @@ const STOP_ON_HTTP = new Set([401, 403, 404]);
 
 /**
  * Follows one ingestion job: GET /api/ingestion/jobs/{id} every `intervalMs` until it is COMPLETED or FAILED.
- * Requests never overlap (the next one is scheduled after the previous answered) and polling stops on unmount.
+ * Requests never overlap (the next one is scheduled after the previous answered), no request is sent while the
+ * backend is unreachable or the tab is hidden, and polling stops on unmount.
  * `onFinished(job)` fires once when the job reaches a terminal state.
  */
 export function useIngestionJob(jobId, { initialJob = null, intervalMs = JOB_POLL_INTERVAL_MS, onFinished } = {}) {
@@ -24,6 +26,11 @@ export function useIngestionJob(jobId, { initialJob = null, intervalMs = JOB_POL
     let timer = null;
 
     const tick = async () => {
+      const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      if (!connectivity.isReachable() || hidden) {
+        timer = setTimeout(tick, intervalMs); // wait; the banner already tells the user the server is unreachable
+        return;
+      }
       try {
         const res = await ingestionApi.getJob(jobId);
         if (cancelled) return;

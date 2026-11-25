@@ -24,7 +24,9 @@ export function focusableIn(root) {
  * - initial focus on the first form field ("field") or the first focusable element ("first"),
  *   falling back to the container itself;
  * - Tab / Shift+Tab wrap around inside the container;
- * - Escape calls `onEscape` (when given) and does not reach outer dialogs or document listeners;
+ * - Escape calls `onEscape` (when given), only in the innermost trap that holds focus, and only when nothing inside
+ *   handled it first: the listener sits on the document, after React's delegated handlers, so an open menu inside the
+ *   dialog closes itself (and stops the event) instead of the whole dialog closing;
  * - focus returns to the element that had it before (the trigger) when the trap is released.
  */
 export function useFocusTrap(ref, { active = true, onEscape, initialFocus = 'field' } = {}) {
@@ -49,15 +51,18 @@ export function useFocusTrap(ref, { active = true, onEscape, initialFocus = 'fie
       root.focus();
     }
 
+    root.setAttribute('data-focus-trap', 'true');
+
+    const onEscapeKey = (e) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || !onEscapeRef.current) return;
+      const target = e.target instanceof Element ? e.target : null;
+      // only the innermost trap that contains the focused element closes
+      if (!target || target.closest('[data-focus-trap="true"]') !== root) return;
+      e.preventDefault();
+      onEscapeRef.current(e);
+    };
+
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        if (onEscapeRef.current) {
-          e.preventDefault();
-          e.stopPropagation();
-          onEscapeRef.current(e);
-        }
-        return;
-      }
       if (e.key !== 'Tab') return;
       const nodes = focusableIn(root);
       if (nodes.length === 0) {
@@ -81,8 +86,11 @@ export function useFocusTrap(ref, { active = true, onEscape, initialFocus = 'fie
     };
 
     root.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onEscapeKey);
     return () => {
       root.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onEscapeKey);
+      root.removeAttribute('data-focus-trap');
       if (previouslyFocused && typeof previouslyFocused.focus === 'function' && previouslyFocused.isConnected) {
         previouslyFocused.focus();
       }

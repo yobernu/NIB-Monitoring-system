@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { BellRing, CheckCircle2, Clock, Mail, RefreshCw, Server, ShieldAlert, ArrowLeftRight, Siren, Workflow } from 'lucide-react';
 import { alertsApi, incidentsApi, getErrorMessage } from '../api/client';
-import { useVisiblePolling } from '../state/TelemetryProvider';
+import { useTelemetry, useVisiblePolling } from '../state/TelemetryProvider';
 import { useToast } from './Toast';
 import { useAuth } from '../auth/AuthContext';
 import { PERMISSIONS } from '../auth/permissions';
@@ -16,10 +16,17 @@ const POLL_MS = 15000;
 
 /** Alerts raised by the server-side rules engine carry a ruleKey such as "BURST:nib-superapp-srv01". */
 const RULE_LABELS = Object.freeze({
+  LOG: 'Log entry',
   BURST: 'Error burst',
   LATENCY: 'High latency',
   NODE_STATUS: 'Node health',
   SILENCE: 'No telemetry',
+  TIMEOUT: 'Timed-out transactions',
+  BACKFILL: 'Back-filled errors',
+  INGESTION_FAILED: 'Ingestion failed',
+  INGESTION_REJECTED: 'File rejected',
+  STUCK_FILE: 'Delivery stuck',
+  DISK_LOW: 'Disk low',
 });
 
 export function ruleLabel(ruleKey) {
@@ -31,14 +38,18 @@ const SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
 const SEVERITY_TONES = { CRITICAL: 'critical', HIGH: 'danger', MEDIUM: 'warning', LOW: 'neutral' };
 
 function formatTime(value) {
-  return value ? String(value).replace('T', ' ').substring(0, 19) : 'Just now';
+  return value ? String(value).replace('T', ' ').substring(0, 19) : '—';
 }
 
 export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdated = () => {} }) {
   const [alerts, setAlerts] = useState(Array.isArray(initialAlerts) ? initialAlerts : []);
   const [filterSeverity, setFilterSeverity] = useState('ALL');
   const [filterStatus, setFilterStatus] = useState('ALL');
+  // `search` is the text being typed; `appliedSearch` the submitted one (the only one sent, also by polling)
   const [search, setSearch] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
+  const requestSeq = useRef(0);
+  const { version } = useTelemetry() || {};
   const [currentPage, setCurrentPage] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [totalItems, setTotalItems] = useState(0);
@@ -50,7 +61,8 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
   const { can } = useAuth();
   const canManage = can(PERMISSIONS.ALERTS_MANAGE);
 
-  const fetchAlerts = async (page = 0, currentSeverity = filterSeverity, currentStatus = filterStatus, currentSearch = search, silent = false) => {
+  const fetchAlerts = async (page = 0, currentSeverity = filterSeverity, currentStatus = filterStatus, currentSearch = appliedSearch, silent = false) => {
+    const seq = ++requestSeq.current;
     if (!silent) setLoading(true);
     try {
       const params = {
@@ -75,6 +87,7 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
       }
 
       const res = await alertsApi.getAlerts(params);
+      if (seq !== requestSeq.current) return; // a newer request (other filter or page) answers instead
       if (res.data) {
         if (Array.isArray(res.data)) {
           setAlerts(res.data);
@@ -92,25 +105,35 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
       }
       setLoadError(null);
     } catch (err) {
+      if (seq !== requestSeq.current) return;
       // keep the last good list; a failed background poll only replaces an earlier error message
       if (!silent || loadError) setLoadError(getErrorMessage(err, 'Alerts could not be loaded.'));
       console.error('Failed to fetch paginated alerts:', err);
     } finally {
-      if (!silent) setLoading(false);
+      // the newest request ends the spinner, even a background refresh that superseded a user's request
+      if (seq === requestSeq.current) setLoading(false);
     }
   };
 
   // Keep the triage list current while the tab is visible (new alerts, acknowledgements by colleagues)
-  useVisiblePolling(() => fetchAlerts(currentPage, filterSeverity, filterStatus, search, true), POLL_MS);
+  useVisiblePolling(() => fetchAlerts(currentPage, filterSeverity, filterStatus, appliedSearch, true), POLL_MS);
 
   useEffect(() => {
-    fetchAlerts(0, filterSeverity, filterStatus, search);
+    fetchAlerts(0, filterSeverity, filterStatus, appliedSearch);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterSeverity, filterStatus]);
+  }, [filterSeverity, filterStatus, appliedSearch]);
+
+  // "Refresh" in the shell reloads the current page
+  useEffect(() => {
+    if (version > 0) fetchAlerts(currentPage, filterSeverity, filterStatus, appliedSearch, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [version]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
-    fetchAlerts(0, filterSeverity, filterStatus, search);
+    const next = search.trim();
+    if (next === appliedSearch) fetchAlerts(0, filterSeverity, filterStatus, next);
+    else setAppliedSearch(next);
   };
 
   const handleAcknowledge = async (id) => {
@@ -118,7 +141,7 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
     setActionLoading('ack_' + id);
     try {
       await alertsApi.acknowledge(id);
-      fetchAlerts(currentPage, filterSeverity, filterStatus, search);
+      fetchAlerts(currentPage, filterSeverity, filterStatus, appliedSearch);
       if (onAlertUpdated) onAlertUpdated();
     } catch (err) {
       toast.error('Failed to acknowledge alert: ' + getErrorMessage(err));
@@ -138,7 +161,7 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
       } else {
         toast.error(res?.data?.message || 'Email was not sent.');
       }
-      fetchAlerts(currentPage, filterSeverity, filterStatus, search);
+      fetchAlerts(currentPage, filterSeverity, filterStatus, appliedSearch);
       if (onAlertUpdated) onAlertUpdated();
     } catch (err) {
       toast.error('Failed to dispatch email alert: ' + getErrorMessage(err));
@@ -154,7 +177,7 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
       const res = await incidentsApi.createIncident({
         title: alertItem.title,
         serverName: alertItem.serverName,
-        serviceName: alertItem.serviceName || 'BankingService',
+        serviceName: alertItem.serviceName,
         severity: alertItem.severity,
         summary: alertItem.description,
         alertId: alertItem.id,
@@ -167,13 +190,13 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
           ? `Alert #${alertItem.id} escalated to incident #${incidentId}.`
           : `Alert #${alertItem.id} escalated to an incident ticket.`
       );
-      fetchAlerts(currentPage, filterSeverity, filterStatus, search);
+      fetchAlerts(currentPage, filterSeverity, filterStatus, appliedSearch);
       if (onAlertUpdated) onAlertUpdated();
     } catch (err) {
       if (err?.response?.status === 409) {
         // Already escalated (possibly by a colleague): show the server's message and pick up the incident link
         toast.error(getErrorMessage(err));
-        fetchAlerts(currentPage, filterSeverity, filterStatus, search);
+        fetchAlerts(currentPage, filterSeverity, filterStatus, appliedSearch);
       } else {
         toast.error('Failed to escalate alert to incident: ' + getErrorMessage(err));
       }
@@ -196,7 +219,7 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
             size="sm"
             icon={RefreshCw}
             loading={loading}
-            onClick={() => fetchAlerts(currentPage, filterSeverity, filterStatus, search)}
+            onClick={() => fetchAlerts(currentPage, filterSeverity, filterStatus, appliedSearch)}
           >
             Refresh
           </Button>
@@ -269,7 +292,7 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
             className="mx-5 mt-4"
             message={loadError}
             retrying={loading}
-            onRetry={() => fetchAlerts(currentPage, filterSeverity, filterStatus, search)}
+            onRetry={() => fetchAlerts(currentPage, filterSeverity, filterStatus, appliedSearch)}
           />
         )}
 
@@ -288,13 +311,13 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
           <ErrorState
             title="Alerts could not be loaded"
             message={loadError}
-            onRetry={() => fetchAlerts(currentPage, filterSeverity, filterStatus, search)}
+            onRetry={() => fetchAlerts(currentPage, filterSeverity, filterStatus, appliedSearch)}
           />
         ) : safeAlerts.length === 0 ? (
           <EmptyState
             icon={CheckCircle2}
-            title="No active incidents matching the selected criteria."
-            description="Adjust the filters or search to see other alerts."
+            title="No alerts match the selected filters."
+            description="Adjust the severity, status or search to see other alerts."
           />
         ) : (
           <ul className="divide-y divide-line">
@@ -342,7 +365,7 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
                     {alert.acknowledged ? (
                       <span className="inline-flex items-center gap-1.5 font-medium text-success">
                         <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Acknowledged by {alert.acknowledgedBy || 'Operator'}</span>
+                        <span>{alert.acknowledgedBy ? `Acknowledged by ${alert.acknowledgedBy}` : 'Acknowledged'}</span>
                       </span>
                     ) : (
                       <Badge tone="danger" dot>Pending action</Badge>
@@ -397,7 +420,7 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
           pageSize={PAGE_SIZE}
           itemLabel="alerts"
           disabled={loading}
-          onPageChange={(p) => fetchAlerts(p, filterSeverity, filterStatus, search)}
+          onPageChange={(p) => fetchAlerts(p, filterSeverity, filterStatus, appliedSearch)}
         />
       </Card>
     </div>

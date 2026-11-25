@@ -30,7 +30,11 @@ beforeEach(() => {
   usersApi.updateRoles.mockReset().mockResolvedValue({ data: {} });
   usersApi.resetPassword.mockReset().mockResolvedValue({ data: {} });
   rolesApi.getRoles.mockReset().mockResolvedValue({ data: roles });
-  rolesApi.getPermissions.mockReset().mockResolvedValue({ data: [] });
+  rolesApi.getPermissions.mockReset().mockResolvedValue({ data: [
+    { name: 'LOGS_VIEW', description: 'View logs' }, { name: 'LOGS_EXPORT', description: 'Export logs' },
+    { name: 'SERVERS_MANAGE', description: 'Manage nodes' }, { name: 'PII_DECRYPT', description: 'Unmask PII' },
+    { name: 'ALERTS_MANAGE', description: 'Manage alerts' }, { name: 'CHAT_ACCESS', description: 'Assistant' },
+  ] });
 });
 
 const rowOf = async (username) => (await screen.findByText(`@${username}`)).closest('tr');
@@ -429,5 +433,12 @@ describe('UsersPage — split dialogs keep no stale state', () => {
     const panel = screen.getByRole('tabpanel', { name: 'Roles' });
     expect(within(panel).getAllByRole('listitem')).toHaveLength(4);
     expect(within(panel).getAllByText('1 user')).toHaveLength(2);
+  });
+
+  it('without the server\'s permission catalogue, roles cannot be created or edited (no invented list)', async () => {
+    rolesApi.getPermissions.mockRejectedValue({ response: { status: 500, data: { message: 'catalogue down' } } });
+    renderWithProviders(<UsersPage />);
+    expect(await screen.findByText('catalogue down')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /create role/i })).toBeDisabled();
   });
 });
