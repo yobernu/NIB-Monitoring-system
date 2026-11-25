@@ -39,7 +39,7 @@ import java.util.List;
 public class AlertRuleService {
 
     private static final Logger log = LoggerFactory.getLogger(AlertRuleService.class);
-    static final String RULES_SERVICE = "AlertRules";
+    static final String RULES_SERVICE = RuleAlertPublisher.RULES_SERVICE;
 
     private final LogEntryRepository logRepository;
     private final TransactionTraceRepository traceRepository;
@@ -48,6 +48,7 @@ public class AlertRuleService {
     private final AlertingService alertingService;
     private final Settings settings;
     private final Clock clock;
+    private final RuleAlertPublisher publisher;
 
     /** Rule thresholds ({@code nib.alerts.rules.*}). */
     public record Settings(boolean enabled, int burstThreshold, int windowSeconds, long latencyThresholdMs,
@@ -60,6 +61,7 @@ public class AlertRuleService {
                             ServerNodeRepository serverRepository,
                             AlertEventRepository alertRepository,
                             AlertingService alertingService,
+                            Clock clock,
                             @Value("${nib.alerts.rules.enabled:true}") boolean enabled,
                             @Value("${nib.alerts.rules.burst-threshold:5}") int burstThreshold,
                             @Value("${nib.alerts.rules.window-seconds:60}") int windowSeconds,
@@ -69,7 +71,7 @@ public class AlertRuleService {
                             @Value("${nib.alerts.email.auto-dispatch-critical:false}") boolean autoDispatchCritical) {
         this(logRepository, traceRepository, serverRepository, alertRepository, alertingService,
             new Settings(enabled, burstThreshold, windowSeconds, latencyThresholdMs, cooldownMinutes, silenceMinutes, autoDispatchCritical),
-            Clock.systemDefaultZone());
+            clock);
     }
 
     AlertRuleService(LogEntryRepository logRepository, TransactionTraceRepository traceRepository,
@@ -82,6 +84,7 @@ public class AlertRuleService {
         this.alertingService = alertingService;
         this.settings = settings;
         this.clock = clock;
+        this.publisher = new RuleAlertPublisher(alertRepository, clock, settings.cooldownMinutes());
     }
 
     @Scheduled(fixedDelayString = "${nib.alerts.rules.interval-ms:60000}", initialDelayString = "${nib.alerts.rules.initial-delay-ms:30000}")
@@ -149,7 +152,11 @@ public class AlertRuleService {
                 .max(Comparator.comparing(TransactionHop::getLatencyMs))
                 .map(TransactionHop::getServerName)
                 .orElse(null);
-            String server = slowest != null ? slowest : "unknown";
+            String server = slowest != null ? slowest : trace.getHops() == null ? null : trace.getHops().stream()
+                .map(TransactionHop::getServerName).filter(java.util.Objects::nonNull).findFirst().orElse(null);
+            if (server == null) {
+                continue; // a trace always has a hop; nothing to attribute otherwise
+            }
             AlertSeverity severity = latency >= 2 * settings.latencyThresholdMs() ? AlertSeverity.CRITICAL : AlertSeverity.HIGH;
             raise(now, "LATENCY:" + trace.getTransactionId(), severity, server, trace.getTransactionId(),
                 "[High latency] " + trace.getTransactionId() + ": " + latency + " ms",
@@ -194,15 +201,6 @@ public class AlertRuleService {
 
     private void raise(LocalDateTime now, String ruleKey, AlertSeverity severity, String server, String txId,
                        String title, String description, List<AlertEvent> raised) {
-        String key = ruleKey.length() > 150 ? ruleKey.substring(0, 150) : ruleKey;
-        if (alertRepository.existsByRuleKeyAndAcknowledgedFalse(key)
-            || alertRepository.existsByRuleKeyAndCreatedAtAfter(key, now.minusMinutes(settings.cooldownMinutes()))) {
-            return;
-        }
-        AlertEvent alert = new AlertEvent(title.length() > 150 ? title.substring(0, 147) + "..." : title,
-            com.nibbank.monitor.util.PiiMasker.maskText(description), severity, server, RULES_SERVICE, txId, null);
-        alert.setId(null);
-        alert.setRuleKey(key);
-        raised.add(alertRepository.saveAndFlush(alert));
+        publisher.raise(ruleKey, severity, server, RULES_SERVICE, txId, title, description).ifPresent(raised::add);
     }
 }

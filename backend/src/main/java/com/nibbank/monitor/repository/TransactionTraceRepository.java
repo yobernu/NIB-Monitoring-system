@@ -45,4 +45,17 @@ public interface TransactionTraceRepository extends JpaRepository<TransactionTra
         + "FROM TransactionTrace t WHERE t.startTime >= :since "
         + "GROUP BY YEAR(t.startTime), MONTH(t.startTime), DAY(t.startTime), HOUR(t.startTime), t.status")
     List<Object[]> countByHourAndStatusSince(@Param("since") LocalDateTime since);
+
+    /** IN_PROGRESS transactions with nothing new since {@code cutoff} (arrival time) and no entry after it. */
+    @Query("SELECT t.transactionId FROM TransactionTrace t WHERE t.status = 'IN_PROGRESS' "
+        + "AND ((t.updatedAt IS NOT NULL AND t.updatedAt < :cutoff) OR (t.updatedAt IS NULL AND t.createdAt < :cutoff)) "
+        + "AND (t.endTime IS NULL OR t.endTime < :cutoff) ORDER BY t.id")
+    List<String> findTimeoutCandidates(@Param("cutoff") LocalDateTime cutoff, org.springframework.data.domain.Pageable page);
+
+    /** Re-checks the conditions so a transaction updated meanwhile is left alone. */
+    @org.springframework.data.jpa.repository.Modifying
+    @Query("UPDATE TransactionTrace t SET t.status = 'TIMED_OUT', t.failureReason = :reason WHERE t.status = 'IN_PROGRESS' "
+        + "AND t.transactionId IN :ids "
+        + "AND ((t.updatedAt IS NOT NULL AND t.updatedAt < :cutoff) OR (t.updatedAt IS NULL AND t.createdAt < :cutoff))")
+    int markTimedOut(@Param("ids") java.util.Collection<String> ids, @Param("cutoff") LocalDateTime cutoff, @Param("reason") String reason);
 }

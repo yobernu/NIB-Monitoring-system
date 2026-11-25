@@ -48,7 +48,11 @@ class TransactionApiTest extends AbstractIntegrationTest {
         TransactionTrace ok = traceRepo.findByTransactionId("TX-OK-1").orElseThrow();
         assertEquals("SUCCESS", ok.getStatus());
         assertEquals(3, ok.getHops().size());
-        assertEquals(Set.of(1, 2, 4), new HashSet<>(ok.getHops().stream().map(TransactionHop::getHopOrder).toList()));
+        assertEquals(List.of("nib-superapp-srv01", "nib-wso2-esb01", "nib-t24-core01"), ok.getHops().stream()
+            .sorted(java.util.Comparator.comparing(TransactionHop::getHopOrder)).map(TransactionHop::getServerName).toList(),
+            "hops are ranked chronologically");
+        assertEquals(List.of(1, 2, 3), ok.getHops().stream().map(TransactionHop::getHopOrder).sorted().toList());
+        assertEquals("SUPERAPP", ok.getChannel(), "channel of the earliest entry (node profile)");
         assertEquals("700012345678", ok.getSourceAccount());
         assertEquals(0, new java.math.BigDecimal("2500.00").compareTo(ok.getAmount()));
 

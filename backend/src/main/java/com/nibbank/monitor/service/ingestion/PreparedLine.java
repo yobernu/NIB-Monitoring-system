@@ -81,12 +81,8 @@ public final class PreparedLine {
         e.setResponseCode(clip(p.getResponseCode(), 20));
         e.setHopSequence(p.getHopSequence());
         e.setIsOnline(isOnline);
+        e.setReasonText(clip(p.getReasonText(), 255));
         return e;
-    }
-
-    /** Reject reason (ISO 20022 status reason) of the entry, for the transaction trace. */
-    public String reasonText() {
-        return parsed.getReasonText();
     }
 
     static String clip(String value, int max) {

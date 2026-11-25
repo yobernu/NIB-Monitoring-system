@@ -60,8 +60,9 @@ public class TransactionTrace {
     @Column(precision = 18, scale = 2)
     private BigDecimal amount;
 
+    /** As written by the source (ISO 4217); never assumed. */
     @Column(length = 10)
-    private String currency = "ETB";
+    private String currency;
 
     @Column(nullable = false, length = 30)
     private String status = "IN_PROGRESS"; // SUCCESS, FAILED, IN_PROGRESS, TIMED_OUT

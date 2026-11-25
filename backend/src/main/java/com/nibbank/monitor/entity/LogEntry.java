@@ -84,6 +84,10 @@ public class LogEntry {
     @Column(length = 255)
     private String remarks;
 
+    /** ISO 20022 reject reason of the entry, handed to transaction correlation (not stored on the log row). */
+    @Transient
+    private String reasonText;
+
     @Column(precision = 18, scale = 2)
     private BigDecimal amount;
 
@@ -331,6 +335,14 @@ public class LogEntry {
 
     public void setExecutionStatus(String executionStatus) {
         this.executionStatus = executionStatus;
+    }
+
+    public String getReasonText() {
+        return reasonText;
+    }
+
+    public void setReasonText(String reasonText) {
+        this.reasonText = reasonText;
     }
 
     public String getRemarks() {

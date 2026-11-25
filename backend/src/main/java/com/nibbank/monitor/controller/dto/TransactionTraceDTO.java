@@ -30,6 +30,10 @@ public record TransactionTraceDTO(
     String receiverBank,
     String ipsMessageId,
     String executionStatus,
+    /** Decisive response / status code (a failure code wins over a success code). */
+    String responseCode,
+    /** ISO 20022 reject reason (masked). */
+    String rejectReason,
     String remarks,
     LocalDateTime startTime,
     LocalDateTime endTime,
@@ -49,12 +53,13 @@ public record TransactionTraceDTO(
         LocalDateTime responseTimestamp,
         Long latencyMs,
         Long logEntryId,
+        String responseCode,
         String errorMessage) {
 
         static HopDTO from(TransactionHop h) {
             return new HopDTO(h.getId(), h.getHopOrder(), h.getServerName(), h.getServiceName(), h.getStatus(),
                 h.getRequestTimestamp(), h.getResponseTimestamp(), h.getLatencyMs(), h.getLogEntryId(),
-                PiiMasker.maskText(h.getErrorMessage()));
+                h.getResponseCode(), PiiMasker.maskText(h.getErrorMessage()));
         }
     }
 
@@ -83,6 +88,8 @@ public record TransactionTraceDTO(
             t.getReceiverBank(),
             t.getIpsMessageId(),
             t.getExecutionStatus(),
+            t.getResponseCode(),
+            PiiMasker.maskText(t.getRejectReason()),
             PiiMasker.maskText(t.getRemarks()),
             t.getStartTime(),
             t.getEndTime(),
