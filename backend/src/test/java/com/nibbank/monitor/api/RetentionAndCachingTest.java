@@ -2,6 +2,8 @@ package com.nibbank.monitor.api;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.nibbank.monitor.entity.AlertEvent;
+import com.nibbank.monitor.entity.IngestionJob;
+import com.nibbank.monitor.service.watcher.WatchFolderLayout;
 import com.nibbank.monitor.entity.AlertSeverity;
 import com.nibbank.monitor.entity.LogEntry;
 import com.nibbank.monitor.support.AbstractIntegrationTest;
@@ -30,6 +32,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 })
 class RetentionAndCachingTest extends AbstractIntegrationTest {
 
+    @org.springframework.beans.factory.annotation.Autowired com.nibbank.monitor.repository.IngestionJobRepository jobRepo;
+
     private static final String OLD = "2025-01-10 10:00:00.000";
 
     private LogEntry pipe(String ts, String level, String txId, String msg) {
@@ -41,6 +45,22 @@ class RetentionAndCachingTest extends AbstractIntegrationTest {
         jdbc.update("UPDATE alerts SET created_at = ?, acknowledged = ?, incident_id = ? WHERE id = ?",
             createdAt, acknowledged, incidentId, a.getId());
         return a;
+    }
+
+    /** A finished watcher job whose file sits in the given archive folder. */
+    private java.nio.file.Path archived(WatchFolderLayout layout, String bucket, IngestionJob.Status status, int daysAgo, String name)
+            throws Exception {
+        IngestionJob job = new IngestionJob(IngestionJob.Source.WATCHER, name, "nib-superapp-srv01", "PIPE_DELIMITED", true,
+            null, 1, null);
+        job.setStatus(status);
+        job = jobRepo.save(job);
+        java.nio.file.Path file = layout.archiveTarget(bucket, "nib-superapp-srv01", job.getId(), name);
+        java.nio.file.Files.createDirectories(file.getParent());
+        java.nio.file.Files.writeString(file, "x");
+        job.setArchivePath(file.toAbsolutePath().normalize().toString());
+        job.setFinishedAt(LocalDateTime.now().minusDays(daysAgo));
+        jobRepo.save(job);
+        return file;
     }
 
     @Test
@@ -58,17 +78,22 @@ class RetentionAndCachingTest extends AbstractIntegrationTest {
         jdbc.update("INSERT INTO pii_audit_logs (operator_username, action, record_id, resource_type, masked_data, justification, client_ip, timestamp) "
             + "VALUES ('hilwa', 'UNMASK', 1, 'LOG_ENTRY', 'x', 'old audit entry', '10.0.0.1', ?)", LocalDateTime.now().minusYears(3));
 
-        // Watcher archives (raw log copies) follow the log retention period
-        java.nio.file.Path processed = java.nio.file.Files.createDirectories(java.nio.file.Paths.get("./test-watch/incoming/processed"));
-        java.nio.file.Path oldArchive = java.nio.file.Files.writeString(processed.resolve("old_archive.log"), "x");
-        java.nio.file.Path freshArchive = java.nio.file.Files.writeString(processed.resolve("fresh_archive.log"), "y");
-        java.nio.file.Files.setLastModifiedTime(oldArchive, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 200L * 86_400_000));
+        // Archived deliveries (raw log copies) are deleted archive-days after their job finished; failed/ is kept
+        WatchFolderLayout layout = new WatchFolderLayout(java.nio.file.Paths.get("./test-watch/incoming"));
+        java.nio.file.Path oldArchive = archived(layout, WatchFolderLayout.PROCESSED, IngestionJob.Status.COMPLETED, 60, "old.log");
+        java.nio.file.Path freshArchive = archived(layout, WatchFolderLayout.PROCESSED, IngestionJob.Status.COMPLETED, 1, "fresh.log");
+        java.nio.file.Path oldRejected = archived(layout, WatchFolderLayout.REJECTED, IngestionJob.Status.REJECTED, 45, "bad.zip");
+        java.nio.file.Path oldFailed = archived(layout, WatchFolderLayout.FAILED, IngestionJob.Status.FAILED, 200, "broken.log");
 
         JsonNode run = body(mvc.perform(post("/api/admin/retention/run").with(as("admin"))).andReturn());
-        assertEquals(1, run.get("filesDeleted").asInt());
+        assertEquals(2, run.get("filesDeleted").asInt());
         assertFalse(java.nio.file.Files.exists(oldArchive));
+        assertFalse(java.nio.file.Files.exists(oldRejected));
         assertTrue(java.nio.file.Files.exists(freshArchive));
+        assertTrue(java.nio.file.Files.exists(oldFailed), "failed/ waits for an operator, never purged automatically");
+        assertEquals(0, run.get("jobsDeleted").asInt(), "the 200-day-old failed job is kept while its file is kept");
         java.nio.file.Files.deleteIfExists(freshArchive);
+        java.nio.file.Files.deleteIfExists(oldFailed);
         assertEquals(2, run.get("logsDeleted").asInt());
         assertEquals(1, run.get("tracesDeleted").asInt());
         assertEquals(1, run.get("hopsDeleted").asInt());

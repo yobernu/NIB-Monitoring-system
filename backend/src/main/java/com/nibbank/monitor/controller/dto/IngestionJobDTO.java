@@ -1,11 +1,12 @@
 package com.nibbank.monitor.controller.dto;
 
 import com.nibbank.monitor.entity.IngestionJob;
+import com.nibbank.monitor.service.ingestion.IngestionRetryService;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
 
-/** Public view of an ingestion job (the server-side spool path is never exposed). */
+/** Public view of an ingestion job (server-side spool and archive paths are never exposed). */
 public record IngestionJobDTO(
     Long id,
     String source,
@@ -21,9 +22,23 @@ public record IngestionJobDTO(
     long skippedCount,
     long redactedCount,
     long futureDatedCount,
-    /** Machine-readable cause of a REJECTED / FAILED job (e.g. FORMAT_MISMATCH, NODE_NOT_REGISTERED). */
+    long historicalErrorCount,
+    /** Machine-readable cause of a REJECTED / FAILED / RETRYING job (e.g. FORMAT_MISMATCH, UNKNOWN_NODE). */
     String reasonCode,
     String errorMessage,
+    int attempts,
+    LocalDateTime nextRetryAt,
+    Long duplicateOfJobId,
+    /** This delivery continues that job's content (growing log); ingestion started at {@code startOffset}. */
+    Long extendsJobId,
+    Long retryOfJobId,
+    long startOffset,
+    /** Where the file was delivered, relative to its watch folder (never a server path). */
+    String sourcePath,
+    /** An operator can retry the job (POST /api/ingestion/jobs/{id}/retry). */
+    boolean retryable,
+    /** A retry must name the node (the file could not be attributed). */
+    boolean nodeChoiceRequired,
     String createdBy,
     LocalDateTime createdAt,
     LocalDateTime startedAt,
@@ -44,7 +59,11 @@ public record IngestionJobDTO(
         return new IngestionJobDTO(j.getId(), j.getSource().name(), j.getFileName(), j.getServerName(), j.getStatus().name(),
             j.getTotalBytes(), Math.min(j.getProcessedBytes(), j.getTotalBytes()), percent, j.getLinesRead(),
             j.getIngestedCount(), j.getFilteredCount(), j.getSkippedCount(), j.getRedactedCount(), j.getFutureDatedCount(),
-            j.getReasonCode(), j.getErrorMessage(), j.getCreatedBy(),
+            j.getHistoricalErrorCount(), j.getReasonCode(), j.getErrorMessage(), j.getAttempts(), j.getNextRetryAt(),
+            j.getDuplicateOfJobId(), j.getExtendsJobId(), j.getRetryOfJobId(), j.getStartOffset(), j.getSourcePath(),
+            IngestionRetryService.isRetryable(j),
+            IngestionRetryService.isRetryable(j) && IngestionRetryService.needsNodeChoice(j.getReasonCode()),
+            j.getCreatedBy(),
             j.getCreatedAt(), j.getStartedAt(), j.getFinishedAt(), duration);
     }
 }

@@ -97,10 +97,22 @@ public class IngestionJobRegistry {
     @Transactional
     public Claim claimWatcherFile(WatchFolderLayout layout, String fileName, String node, String format, String checksum,
                                   long contentBytes, String sourceRelative, java.util.Map<Long, String> prefixDigests) {
+        return claimWatcherFile(layout, fileName, node, format, checksum, contentBytes, sourceRelative, prefixDigests, null);
+    }
+
+    /** As above; {@code retryOf} is the job an operator retries (null for a new delivery). */
+    @Transactional
+    public Claim claimWatcherFile(WatchFolderLayout layout, String fileName, String node, String format, String checksum,
+                                  long contentBytes, String sourceRelative, java.util.Map<Long, String> prefixDigests,
+                                  Long retryOf) {
         nodes.lockByName(node);
+        if (retryOf == null) {
+            nodes.markFileReceived(node, LocalDateTime.now(clock));
+        }
         List<IngestionJob> existing = jobs.findByChecksumSha256AndServerNameAndStatusInOrderByIdDesc(checksum, node, BLOCKS_DUPLICATE);
         IngestionJob job = new IngestionJob(Source.WATCHER, fileName, node, format, true, checksum, contentBytes, null);
         job.setSourcePath(sourceRelative);
+        job.setRetryOfJobId(retryOf);
         if (!existing.isEmpty()) {
             IngestionJob original = existing.get(0);
             job.setStatus(Status.DUPLICATE);
@@ -123,6 +135,9 @@ public class IngestionJobRegistry {
     @Transactional
     public IngestionJob recordRejected(String fileName, String node, String format, String reasonCode, String detail,
                                        String sourceRelative, long size) {
+        if (node != null) {
+            nodes.markFileReceived(node, LocalDateTime.now(clock));
+        }
         IngestionJob job = new IngestionJob(Source.WATCHER, fileName, node, format, true, null, size, null);
         job.setStatus(Status.REJECTED);
         job.setReasonCode(reasonCode);
@@ -148,6 +163,7 @@ public class IngestionJobRegistry {
         jobs.findById(jobId).filter(j -> j.getStatus() == Status.CLAIMING).ifPresent(jobs::delete);
     }
 
+    /** Where a job's file now is (null once it was moved on by a retry or deleted by retention). */
     @Transactional
     public void archived(Long jobId, String archivePath) {
         jobs.findById(jobId).ifPresent(j -> {

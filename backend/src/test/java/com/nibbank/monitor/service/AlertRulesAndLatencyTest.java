@@ -214,6 +214,9 @@ class AlertRulesAndLatencyTest extends AbstractIntegrationTest {
         AlertRuleService withSilence = new AlertRuleService(logRepo, traceRepo, serverRepo, alertRepo, alertingService,
             new AlertRuleService.Settings(true, 5, 60, 3500, 15, 5, false), Clock.systemDefaultZone());
         superapp(LocalDateTime.now(), "INFO", "TX-ALIVE", "recent");
+        var wso2 = serverRepo.findByName("nib-wso2-esb01").orElseThrow();
+        wso2.setLastHeartbeat(LocalDateTime.now().minusHours(1)); // nothing arrived for an hour (arrival time, not log time)
+        serverRepo.save(wso2);
         withSilence.evaluate();
         List<AlertEvent> silent = ruleAlerts("SILENCE:");
         assertTrue(silent.stream().noneMatch(a -> a.getServerName().equals("nib-superapp-srv01")), "active node must not be reported");

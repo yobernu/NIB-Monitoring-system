@@ -78,6 +78,7 @@ public class ScheduledLogWatcher {
     private final FileStabilityTracker tracker;
     /** Files whose rejection or claim could not be moved: skipped until they change (avoids a job per scan). */
     private final Map<Path, String> stuck = new HashMap<>();
+    private final Map<Path, Map<String, Backlog>> backlogByFolder = new java.util.concurrent.ConcurrentHashMap<>();
     private volatile boolean ready;
     private volatile Instant lastScanAt;
     private volatile String lastScanProblem;
@@ -169,18 +170,24 @@ public class ScheduledLogWatcher {
             tracker.retainOnly(found.keySet());
             stuck.keySet().retainAll(found.keySet());
             long now = clock.millis();
+            Map<String, Backlog> waiting = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
             for (Map.Entry<Path, BasicFileAttributes> e : found.entrySet()) {
                 Path file = e.getKey();
                 BasicFileAttributes a = e.getValue();
                 String state = a.size() + ":" + a.lastModifiedTime().toMillis();
-                if (state.equals(stuck.get(file))) {
-                    continue;
-                }
-                if (tracker.observe(file, a.size(), a.lastModifiedTime().toMillis(), now)) {
+                boolean isStuck = state.equals(stuck.get(file));
+                boolean taken = !isStuck && tracker.observe(file, a.size(), a.lastModifiedTime().toMillis(), now);
+                if (taken) {
                     process(layout, file, a, registered);
                     tracker.forget(file);
+                    continue;
                 }
+                NodeRouter.Route route = NodeRouter.route(layout.root().relativize(file), registered);
+                String key = route.routed() ? route.node().getName() : WatchFolderLayout.UNROUTED;
+                long firstSeen = tracker.firstSeenMs(file);
+                waiting.merge(key, new Backlog(1, a.size(), firstSeen < 0 ? now : firstSeen, isStuck ? 1 : 0), Backlog::plus);
             }
+            backlogByFolder.put(layout.root(), Map.copyOf(waiting));
             lastScanAt = clock.instant();
             lastScanProblem = null;
         } catch (IOException | RuntimeException e) {
@@ -376,6 +383,26 @@ public class ScheduledLogWatcher {
     }
 
     // ------------------------------------------------------------------ status
+
+    /**
+     * Files of one node (or {@code _unrouted}) waiting in the drop folders at the last scan: not yet stable, or
+     * stuck (could not be moved).
+     *
+     * @param oldestSeenMs when the longest-waiting of them was first seen
+     */
+    public record Backlog(int files, long bytes, long oldestSeenMs, int stuck) {
+
+        Backlog plus(Backlog o) {
+            return new Backlog(files + o.files, bytes + o.bytes, Math.min(oldestSeenMs, o.oldestSeenMs), stuck + o.stuck);
+        }
+    }
+
+    /** Per node (or {@code _unrouted}): files waiting in the drop folders at the last scan of all watch folders. */
+    public Map<String, Backlog> backlog() {
+        Map<String, Backlog> all = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        backlogByFolder.values().forEach(m -> m.forEach((k, v) -> all.merge(k, v, Backlog::plus)));
+        return all;
+    }
 
     /** Watcher state for health checks and the ingestion status view. */
     public record WatcherStatus(Instant lastScanAt, String problem, int unstableFiles, int stuckFiles, List<String> folders) {

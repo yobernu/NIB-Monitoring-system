@@ -11,8 +11,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -114,10 +112,6 @@ public class IngestionJobService {
         return jobs.findById(id).orElseThrow(() -> ApiException.notFound("Ingestion job not found"));
     }
 
-    public Page<IngestionJob> list(int page, int size, Status status) {
-        PageRequest pageable = PageRequest.of(page, size);
-        return status == null ? jobs.findAllByOrderByIdDesc(pageable) : jobs.findByStatusOrderByIdDesc(status, pageable);
-    }
 
     // ------------------------------------------------------------------ health
 

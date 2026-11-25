@@ -13,7 +13,7 @@ import java.util.Set;
  */
 public final class FileStabilityTracker {
 
-    private record Observation(long size, long mtime, long since, int scans) {
+    private record Observation(long size, long mtime, long since, int scans, long firstSeen) {
     }
 
     private final int stableScans;
@@ -28,9 +28,10 @@ public final class FileStabilityTracker {
     /** Records one observation; true once the file has been unchanged long enough. */
     public boolean observe(Path file, long size, long mtime, long nowMs) {
         Observation previous = seen.get(file);
+        long firstSeen = previous == null ? nowMs : previous.firstSeen();
         Observation next = previous != null && previous.size() == size && previous.mtime() == mtime
-            ? new Observation(size, mtime, previous.since(), previous.scans() + 1)
-            : new Observation(size, mtime, nowMs, 1);
+            ? new Observation(size, mtime, previous.since(), previous.scans() + 1, firstSeen)
+            : new Observation(size, mtime, nowMs, 1, firstSeen);
         seen.put(file, next);
         return next.scans() >= stableScans && nowMs - next.since() >= minStableMs;
     }
@@ -42,6 +43,12 @@ public final class FileStabilityTracker {
 
     public void forget(Path file) {
         seen.remove(file);
+    }
+
+    /** When the file was first seen (it may have kept changing since); -1 when unknown. */
+    public long firstSeenMs(Path file) {
+        Observation o = seen.get(file);
+        return o == null ? -1 : o.firstSeen();
     }
 
     /** Files seen but not yet stable (for the ingestion status view). */

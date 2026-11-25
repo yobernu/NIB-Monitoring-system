@@ -17,7 +17,8 @@ import java.util.List;
 import java.util.Optional;
 
 @Repository
-public interface IngestionJobRepository extends JpaRepository<IngestionJob, Long> {
+public interface IngestionJobRepository extends JpaRepository<IngestionJob, Long>,
+        org.springframework.data.jpa.repository.JpaSpecificationExecutor<IngestionJob> {
 
     Optional<IngestionJob> findFirstByChecksumSha256AndServerNameAndStatusInOrderByIdDesc(
         String checksumSha256, String serverName, Collection<Status> statuses);
@@ -41,10 +42,6 @@ public interface IngestionJobRepository extends JpaRepository<IngestionJob, Long
                        @Param("ingested") long ingested, @Param("filtered") long filtered, @Param("skipped") long skipped,
                        @Param("redacted") long redacted, @Param("futureDated") long futureDated,
                        @Param("historicalErrors") long historicalErrors, @Param("now") LocalDateTime now);
-
-    @Modifying
-    @Query("DELETE FROM IngestionJob j WHERE j.finishedAt < :cutoff AND j.status IN :statuses")
-    int deleteFinishedBefore(@Param("cutoff") LocalDateTime cutoff, @Param("statuses") Collection<Status> statuses);
 
     // ------------------------------------------------------------------ dispatcher (the database is the queue)
 
@@ -80,4 +77,24 @@ public interface IngestionJobRepository extends JpaRepository<IngestionJob, Long
                                                                                             Collection<Status> statuses, long minPrefix);
 
     boolean existsByExtendsJobId(Long extendsJobId);
+
+    boolean existsByRetryOfJobId(Long retryOfJobId);
+
+    /** [serverName, status, count] of jobs in the given states (pending work per node). */
+    @Query("SELECT j.serverName, j.status, COUNT(j) FROM IngestionJob j WHERE j.status IN :statuses GROUP BY j.serverName, j.status")
+    List<Object[]> countByNodeAndStatus(@Param("statuses") Collection<Status> statuses);
+
+    /** [serverName, status, count] of jobs finished since {@code since}. */
+    @Query("SELECT j.serverName, j.status, COUNT(j) FROM IngestionJob j WHERE j.finishedAt >= :since AND j.status IN :statuses "
+        + "GROUP BY j.serverName, j.status")
+    List<Object[]> countFinishedByNodeAndStatus(@Param("since") LocalDateTime since, @Param("statuses") Collection<Status> statuses);
+
+    /** Archived watcher files whose retention period is over. */
+    List<IngestionJob> findTop500ByStatusInAndArchivePathIsNotNullAndFinishedAtBeforeOrderByIdAsc(Collection<Status> statuses,
+                                                                                                  LocalDateTime before);
+
+    /** Finished jobs older than the cutoff whose files are gone (archives purged, uploads deleted). */
+    @Modifying
+    @Query("DELETE FROM IngestionJob j WHERE j.finishedAt < :cutoff AND j.status IN :statuses AND j.archivePath IS NULL")
+    int deleteFinishedWithoutFileBefore(@Param("cutoff") LocalDateTime cutoff, @Param("statuses") Collection<Status> statuses);
 }

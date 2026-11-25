@@ -47,6 +47,11 @@ public interface ServerNodeRepository extends JpaRepository<ServerNode, Long> {
         + "AND s.statusSource = 'AUTO' AND (s.lastLiveCriticalAt IS NULL OR s.lastLiveCriticalAt < :quietSince)")
     int recoverAutoDegraded(@Param("quietSince") LocalDateTime quietSince, @Param("now") LocalDateTime now);
 
+    /** A delivery for the node reached a watch folder (feeds the per-node silence rule). */
+    @Modifying
+    @Query("UPDATE ServerNode s SET s.lastFileReceivedAt = :now WHERE s.name = :name")
+    int markFileReceived(@Param("name") String name, @Param("now") LocalDateTime now);
+
     /** Periodic reconciliation of the stored counters with the rows actually kept (after retention purges). */
     @Modifying
     @Query("UPDATE ServerNode s SET s.totalLogCount = :total, s.errorLogCount = :errors WHERE s.name = :name")

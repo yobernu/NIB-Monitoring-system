@@ -154,6 +154,7 @@ nib:
     chunk-size: 500                 # entries per database transaction
     workers: ${NIB_INGESTION_WORKERS:3}  # parallel ingestion jobs (at most one per node)
     dispatch-interval-ms: 2000
+    min-free-bytes: ${NIB_INGESTION_MIN_FREE_BYTES:2147483648}   # DISK_LOW alert / health below this (2 GiB)
     max-queued-uploads: ${NIB_INGESTION_MAX_QUEUED:20}
     # Private copies of uploads while they are processed (deleted afterwards). Keep on an encrypted volume.
     spool-dir: ${NIB_INGESTION_SPOOL_DIR:./data/spool}
@@ -172,6 +173,8 @@ nib:
     logs-days: ${NIB_RETENTION_LOGS_DAYS:180}
     traces-days: ${NIB_RETENTION_TRACES_DAYS:180}
     alerts-days: ${NIB_RETENTION_ALERTS_DAYS:365}
+    # Archived copies of delivered files (processed/, rejected/, duplicates/); failed/ is never purged
+    archive-days: ${NIB_RETENTION_ARCHIVE_DAYS:30}
     batch-size: 5000
     cron: "0 30 2 * * *"            # 02:30 server time
   nodes:

@@ -17,7 +17,9 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "ingestion_jobs", indexes = {
     @Index(name = "idx_job_checksum", columnList = "checksum_sha256, server_name"),
-    @Index(name = "idx_job_status_created", columnList = "status, created_at")
+    @Index(name = "idx_job_status_created", columnList = "status, created_at"),
+    @Index(name = "idx_job_retry_of", columnList = "retry_of_job_id"),
+    @Index(name = "idx_job_extends", columnList = "extends_job_id")
 })
 public class IngestionJob {
 
@@ -110,6 +112,10 @@ public class IngestionJob {
     /** This file continues the file of that job (growing log re-delivered); ingestion started at startOffset. */
     @Column(name = "extends_job_id")
     private Long extendsJobId;
+
+    /** An operator retry is a new job pointing at the job it retries. */
+    @Column(name = "retry_of_job_id")
+    private Long retryOfJobId;
 
     @Column(name = "start_offset", nullable = false)
     private Long startOffset = 0L;
@@ -233,6 +239,8 @@ public class IngestionJob {
     public void setDuplicateOfJobId(Long duplicateOfJobId) { this.duplicateOfJobId = duplicateOfJobId; }
     public Long getExtendsJobId() { return extendsJobId; }
     public void setExtendsJobId(Long extendsJobId) { this.extendsJobId = extendsJobId; }
+    public Long getRetryOfJobId() { return retryOfJobId; }
+    public void setRetryOfJobId(Long retryOfJobId) { this.retryOfJobId = retryOfJobId; }
     public long getStartOffset() { return startOffset == null ? 0 : startOffset; }
     public void setStartOffset(long startOffset) { this.startOffset = startOffset; }
     public long getPrefixLength() { return prefixLength == null ? 0 : prefixLength; }

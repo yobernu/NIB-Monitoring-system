@@ -30,7 +30,8 @@ import java.util.List;
  *   <li><b>BURST</b> – more than {@code burst-threshold} ERROR/CRITICAL lines on one server within {@code window-seconds};</li>
  *   <li><b>LATENCY</b> – a transaction whose end-to-end latency exceeds {@code latency-threshold-ms};</li>
  *   <li><b>NODE_STATUS</b> – a server in DEGRADED or OFFLINE state;</li>
- *   <li><b>SILENCE</b> – no telemetry from a server for {@code silence-minutes} (0 = disabled, the default).</li>
+ *   <li><b>SILENCE</b> – nothing arrived from a server for {@code silence-minutes} (0 = disabled, the default); per-node
+ *       delivery intervals are checked by {@link IngestionRuleService}.</li>
  * </ul>
  * Each finding carries a rule key; a new alert is raised only when no unacknowledged alert with the same key
  * exists and none was raised within {@code cooldown-minutes}, so an ongoing problem produces one alert, not a flood.
@@ -189,11 +190,12 @@ public class AlertRuleService {
             if ("OFFLINE".equalsIgnoreCase(node.getStatus())) {
                 continue; // already covered by NODE_STATUS
             }
-            LocalDateTime latest = logRepository.findLatestTimestampForServer(node.getName());
+            // Arrival time, not log time stamps: back-filled files and node clock skew must not fake or hide silence
+            LocalDateTime latest = node.getLastHeartbeat();
             if (latest == null || latest.isBefore(threshold)) {
                 raise(now, "SILENCE:" + node.getName(), AlertSeverity.MEDIUM, node.getName(), null,
                     "[No telemetry] " + node.getName() + " silent for " + settings.silenceMinutes() + "+ min",
-                    "No log lines received from " + node.getName() + " since " + (latest == null ? "start-up" : latest) + ".",
+                    "No log entries arrived from " + node.getName() + " since " + (latest == null ? "start-up" : latest.withNano(0)) + ".",
                     raised);
             }
         }
