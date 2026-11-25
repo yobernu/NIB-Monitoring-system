@@ -87,13 +87,28 @@ class TransactionApiTest extends AbstractIntegrationTest {
         assertEquals(List.of("TX-FAIL-2"), ids(list("?status=failed")));
         assertEquals(List.of("TX-OK-1"), ids(list("?status=SUCCESS")));
         assertEquals(2, list("?status=ALL").get("totalItems").asInt());
-        assertEquals(0, list("?status=NOPE").get("totalItems").asInt());
+        assertEquals(400, statusOf(get("/api/transactions?status=NOPE").with(as("taye"))));
+        assertEquals(0, list("?status=timed_out").get("totalItems").asInt());
     }
 
     @Test
     void searchByTransactionId() throws Exception {
         assertEquals(List.of("TX-OK-1"), ids(list("?search=tx-ok")));
         assertEquals(0, list("?search=does-not-exist").get("totalItems").asInt());
+        assertEquals(List.of("TX-FAIL-2", "TX-OK-1"), ids(list("?search=TX-")).stream().sorted().toList(), "prefix");
+        assertTrue(ids(list("?search=OK-1")).isEmpty(), "prefix, not substring");
+    }
+
+    @Test
+    @DisplayName("Customer search: complete account or phone only (any phone spelling); no partial numbers or names")
+    void customerSearchIsExactOnly() throws Exception {
+        assertEquals(List.of("TX-OK-1"), ids(list("?search=700012345678")));
+        assertEquals(List.of("TX-FAIL-2"), ids(list("?search=0933445566")));
+        assertEquals(List.of("TX-FAIL-2"), ids(body(mvc.perform(get("/api/transactions").param("search", "+251 933 445 566")
+            .with(as("taye"))).andExpect(status().isOk()).andReturn())));
+        assertTrue(ids(list("?search=70001234")).isEmpty(), "partial account numbers must not be searchable");
+        assertTrue(ids(list("?search=5678")).isEmpty());
+        assertTrue(ids(list("?search=Customer")).isEmpty(), "remarks/names are not searchable");
     }
 
     @Test

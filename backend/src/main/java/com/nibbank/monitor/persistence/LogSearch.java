@@ -98,7 +98,7 @@ public final class LogSearch {
     }
 
     /** The term itself plus the other common spellings of an Ethiopian mobile number. */
-    static List<String> customerVariants(String term) {
+    public static List<String> customerVariants(String term) {
         Set<String> values = new LinkedHashSet<>();
         values.add(term);
         String compact = term.replaceAll("[\\s()\\-.]", "");

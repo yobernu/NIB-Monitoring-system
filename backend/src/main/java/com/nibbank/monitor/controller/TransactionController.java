@@ -34,6 +34,7 @@ import java.util.Map;
 @Tag(name = "Transaction Correlation", description = "Multi-hop payment journey tracing, per-hop latency measurement, and linked log exploration.")
 public class TransactionController {
 
+    private static final List<String> TRACE_STATUSES = List.of("SUCCESS", "FAILED", "IN_PROGRESS", "TIMED_OUT");
     private static final Set<String> SORTABLE = Set.of("startTime", "endTime", "status", "totalLatencyMs", "amount", "transactionId", "id");
 
     private final TransactionTraceRepository traceRepository;
@@ -55,7 +56,7 @@ public class TransactionController {
         this.logEntryRepository = logEntryRepository;
     }
 
-    @Operation(summary = "List correlated transactions", description = "Paginated list of transactions with status filtering, multi-attribute search, and per-hop latency summaries.")
+    @Operation(summary = "List correlated transactions", description = "Paginated transactions with a status filter. Search: transaction-ID prefix, exact IPS message id or bank code, or a complete account/phone number (exact, audited). Names and partial numbers are not searchable.")
     @GetMapping
     public ResponseEntity<Map<String, Object>> getTransactions(
             @RequestParam(required = false) String status,
@@ -63,7 +64,8 @@ public class TransactionController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(defaultValue = "startTime") String sortBy,
-            @RequestParam(defaultValue = "desc") String direction) {
+            @RequestParam(defaultValue = "desc") String direction,
+            org.springframework.security.core.Authentication authentication) {
 
         Pageable pageable = PageRequests.of(page, size, sortBy, direction, SORTABLE);
         if (search != null && search.length() > 200) {
@@ -73,22 +75,21 @@ public class TransactionController {
         Specification<TransactionTrace> spec = Specification.where(null);
 
         if (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status)) {
-            spec = spec.and((root, query, cb) -> cb.equal(root.get("status"), status.trim().toUpperCase()));
+            String wanted = status.trim().toUpperCase(Locale.ROOT);
+            if (!TRACE_STATUSES.contains(wanted)) {
+                throw ApiException.badRequest("Parameter 'status' must be one of: ALL, " + String.join(", ", TRACE_STATUSES));
+            }
+            spec = spec.and((root, query, cb) -> cb.equal(root.get("status"), wanted));
         }
 
         if (search != null && !search.isBlank()) {
-            String pattern = "%" + com.nibbank.monitor.persistence.LogSearch.escapeLike(search.trim().toLowerCase(Locale.ROOT)) + "%";
-            spec = spec.and((root, query, cb) -> cb.or(
-                cb.like(cb.lower(root.get("transactionId")), pattern, '\\'),
-                cb.like(cb.lower(root.get("sourceAccount")), pattern, '\\'),
-                cb.like(cb.lower(root.get("destinationAccount")), pattern, '\\'),
-                cb.like(cb.lower(root.get("debtorName")), pattern, '\\'),
-                cb.like(cb.lower(root.get("creditorName")), pattern, '\\'),
-                cb.like(cb.lower(root.get("senderBank")), pattern, '\\'),
-                cb.like(cb.lower(root.get("receiverBank")), pattern, '\\'),
-                cb.like(cb.lower(root.get("remarks")), pattern, '\\'),
-                cb.like(cb.lower(root.get("ipsMessageId")), pattern, '\\')
-            ));
+            com.nibbank.monitor.persistence.TransactionSearch.Plan plan = com.nibbank.monitor.persistence.TransactionSearch.plan(search);
+            if (plan.touchesCustomerData()) {
+                org.slf4j.LoggerFactory.getLogger("SECURITY_AUDIT").info("PII_LOOKUP user={} scope=TRANSACTIONS term={}",
+                    com.nibbank.monitor.util.LogSanitizer.clean(authentication.getName()),
+                    com.nibbank.monitor.util.LogSanitizer.clean(com.nibbank.monitor.util.PiiMasker.maskText(plan.term())));
+            }
+            spec = spec.and(com.nibbank.monitor.persistence.TransactionSearch.toSpecification(plan));
         }
 
         Page<TransactionTrace> paged = traceRepository.findAll(spec, pageable);
