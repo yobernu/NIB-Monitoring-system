@@ -34,9 +34,11 @@ public interface IngestionJobRepository extends JpaRepository<IngestionJob, Long
     @Modifying
     @Query("UPDATE IngestionJob j SET j.linesRead = :linesRead, j.processedBytes = :processedBytes, "
         + "j.ingestedCount = j.ingestedCount + :ingested, j.filteredCount = j.filteredCount + :filtered, "
-        + "j.skippedCount = j.skippedCount + :skipped, j.updatedAt = :now WHERE j.id = :id")
+        + "j.skippedCount = j.skippedCount + :skipped, j.redactedCount = j.redactedCount + :redacted, "
+        + "j.futureDatedCount = j.futureDatedCount + :futureDated, j.updatedAt = :now WHERE j.id = :id")
     int recordProgress(@Param("id") Long id, @Param("linesRead") long linesRead, @Param("processedBytes") long processedBytes,
                        @Param("ingested") long ingested, @Param("filtered") long filtered, @Param("skipped") long skipped,
+                       @Param("redacted") long redacted, @Param("futureDated") long futureDated,
                        @Param("now") LocalDateTime now);
 
     @Modifying

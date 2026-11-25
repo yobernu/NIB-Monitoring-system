@@ -7,6 +7,7 @@ import com.nibbank.monitor.exception.ApiException;
 import com.nibbank.monitor.repository.IngestionJobRepository;
 import com.nibbank.monitor.service.LogIngestionService;
 import com.nibbank.monitor.service.LogIngestionService.IngestionInterruptedException;
+import com.nibbank.monitor.service.parser.NodeContext;
 import com.nibbank.monitor.util.LogSanitizer;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -21,11 +22,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -198,13 +196,22 @@ public class IngestionJobService {
             if (source == null || !Files.isReadable(source)) {
                 throw new IllegalStateException("source file is no longer available");
             }
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(Files.newInputStream(source), StandardCharsets.UTF_8))) {
-                ingestion.ingest(reader, job.getLogFormat(), job.getServerName(), job.isOnline(),
-                    job.getId(), job.getLinesRead(), job.getProcessedBytes());
+            NodeContext node = ingestion.registeredNode(job.getServerName(), job.getLogFormat()).orElse(null);
+            if (node == null) {
+                result = reject(jobId, "NODE_NOT_REGISTERED", "The node '" + job.getServerName() + "' is no longer registered.");
+                cleanUp(result, source);
+                return result;
+            }
+            try (InputStream in = Files.newInputStream(source)) {
+                ingestion.ingest(in, node, job.isOnline(), job.getId(), job.getLinesRead(), job.getProcessedBytes());
             }
             result = finish(jobId, Status.COMPLETED, null);
-            log.info("Ingestion job {} completed: {} stored, {} filtered, {} skipped ({} lines)", jobId,
-                result.getIngestedCount(), result.getFilteredCount(), result.getSkippedCount(), result.getLinesRead());
+            log.info("Ingestion job {} completed: {} stored, {} filtered, {} skipped, {} redacted ({} lines, {} bytes)", jobId,
+                result.getIngestedCount(), result.getFilteredCount(), result.getSkippedCount(), result.getRedactedCount(),
+                result.getLinesRead(), result.getProcessedBytes());
+        } catch (FormatMismatchException e) {
+            log.warn("Ingestion job {} rejected: {}", jobId, LogSanitizer.clean(e.getMessage()));
+            result = reject(jobId, e.reasonCode(), e.getMessage());
         } catch (IngestionInterruptedException e) {
             log.warn("Ingestion job {} interrupted at line {}; it will resume after restart", jobId,
                 jobs.findById(jobId).map(IngestionJob::getLinesRead).orElse(0L));
@@ -213,10 +220,14 @@ public class IngestionJobService {
             log.error("Ingestion job {} failed", jobId, e);
             result = finish(jobId, Status.FAILED, failureMessage(e));
         }
+        cleanUp(result, source);
+        return result;
+    }
+
+    private static void cleanUp(IngestionJob result, Path source) {
         if (result.getSource() == Source.UPLOAD) {
             deleteQuietly(source);
         }
-        return result;
     }
 
     IngestionJob finish(Long jobId, Status status, String error) {
@@ -224,10 +235,15 @@ public class IngestionJobService {
         job.setStatus(status);
         job.setFinishedAt(LocalDateTime.now());
         job.setErrorMessage(error == null ? null : error.length() > 500 ? error.substring(0, 500) : error);
-        if (status == Status.COMPLETED) {
-            job.setProcessedBytes(job.getTotalBytes());
-        }
         return jobs.save(job);
+    }
+
+    /** Not ingested (nothing of the file was committed); {@code reasonCode} tells the operator why. */
+    IngestionJob reject(Long jobId, String reasonCode, String message) {
+        IngestionJob job = jobs.findById(jobId).orElseThrow();
+        job.setReasonCode(reasonCode);
+        jobs.save(job);
+        return finish(jobId, Status.REJECTED, message);
     }
 
     private static String failureMessage(Exception e) {

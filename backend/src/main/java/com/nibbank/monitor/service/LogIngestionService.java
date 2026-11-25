@@ -1,81 +1,93 @@
 package com.nibbank.monitor.service;
 
 import com.nibbank.monitor.entity.LogEntry;
-import com.nibbank.monitor.entity.ServerNode;
 import com.nibbank.monitor.repository.ServerNodeRepository;
 import com.nibbank.monitor.service.ingestion.ChunkProgress;
+import com.nibbank.monitor.service.ingestion.EntryStream;
+import com.nibbank.monitor.service.ingestion.FormatMismatchException;
 import com.nibbank.monitor.service.ingestion.IngestionChunkWriter;
 import com.nibbank.monitor.service.ingestion.PreparedLine;
+import com.nibbank.monitor.service.parser.LogParser;
 import com.nibbank.monitor.service.parser.LogParserRegistry;
-import com.nibbank.monitor.service.parser.ParsedLogResult;
+import com.nibbank.monitor.service.parser.NodeContext;
 import com.nibbank.monitor.util.LogSanitizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.TransientDataAccessException;
 import org.springframework.stereotype.Service;
 
-import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.EOFException;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.time.LocalDateTime;
+import java.nio.file.Files;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
+import java.util.Map;
 
 /**
  * Log ingestion pipeline (FR-1, NFR-2.1).
  * <p>
- * Lines are sanitised, noise-filtered and parsed outside any transaction, then written in chunks of
- * {@code nib.ingestion.chunk-size} lines, one transaction per chunk ({@link IngestionChunkWriter}). Tracked
- * jobs record their resume point in the same transaction, so a restarted job continues exactly after the
- * last committed chunk.
+ * The file is read as bytes and assembled into multi-line entries, redacted, parsed by the node's own parser and
+ * noise-filtered outside any transaction ({@link EntryStream}); kept entries are written in chunks of
+ * {@code nib.ingestion.chunk-size}, one transaction per chunk ({@link IngestionChunkWriter}). Tracked jobs record
+ * their resume point — the exact byte offset after the last complete entry of the chunk — in the same
+ * transaction, so a restarted job continues exactly there.
  * <p>
- * Failure handling: transient database errors (lock waits, deadlocks, two writers creating the same
- * transaction trace) retry the chunk; a chunk that still fails is written line by line so that one bad
- * line is skipped instead of the whole batch (NFR-3.3).
+ * Failure handling: transient database errors (lock waits, deadlocks, two writers creating the same transaction
+ * trace) retry the chunk; a chunk that still fails is written entry by entry so that one bad entry is skipped
+ * instead of the whole batch (NFR-3.3).
  */
 @Service
 public class LogIngestionService {
 
     private static final Logger log = LoggerFactory.getLogger(LogIngestionService.class);
-    /**
-     * Structural SQL detection (upper-cased input):
-     * SELECT followed by a column list token (quoted/bracketed/qualified identifier, *, TOP/DISTINCT, aggregate),
-     * INSERT INTO table (cols|VALUES|SELECT), UPDATE table SET, DELETE FROM table.
-     */
-    static final java.util.regex.Pattern SQL_STATEMENT = java.util.regex.Pattern.compile(
-        "\\bSELECT\\s*(?:TOP\\s*\\(?\\d+\\)?\\s*|DISTINCT\\s+)?(?:[\"\\[*`]|[A-Z_][A-Z0-9_]*\\.[A-Z_\"\\[`*]|(?:COUNT|SUM|MAX|MIN|AVG|CAST|COALESCE)\\s*\\()"
-        + "|\\bINSERT\\s+INTO\\s+[\"\\[`]?[A-Z0-9_.]+[\"\\]`]?\\s*(?:\\(|VALUES\\b|SELECT\\b)"
-        + "|\\bUPDATE\\s+[\"\\[`]?[A-Z0-9_.]+[\"\\]`]?(?:\\s+AS\\s+[\"\\[`]?\\w+[\"\\]`]?)?\\s+SET\\b"
-        + "|\\bDELETE\\s+FROM\\s+[\"\\[`]?[A-Z0-9_.]+[\"\\]`]?(?:\\s+WHERE\\b|\\s*;|\\s*$)");
-
-    /** Control characters other than TAB; stripped to keep stored log text printable and log-injection safe. */
-    private static final java.util.regex.Pattern CONTROL_CHARS = java.util.regex.Pattern.compile("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]");
-
     private static final int MAX_ATTEMPTS = 3;
 
     private final LogParserRegistry parserRegistry;
     private final IngestionChunkWriter chunkWriter;
     private final ServerNodeRepository serverNodeRepository;
+    private final Clock clock;
     private final int chunkSize;
+    private final EntryStream.Limits limits;
 
+    @Autowired
     public LogIngestionService(LogParserRegistry parserRegistry,
                                IngestionChunkWriter chunkWriter,
                                ServerNodeRepository serverNodeRepository,
-                               @Value("${nib.ingestion.chunk-size:500}") int chunkSize) {
+                               Clock clock,
+                               @Value("${nib.ingestion.chunk-size:500}") int chunkSize,
+                               @Value("${nib.ingestion.max-line-bytes:1048576}") int maxLineBytes,
+                               @Value("${nib.ingestion.max-entry-lines:1000}") int maxEntryLines,
+                               @Value("${nib.ingestion.max-entry-chars:262144}") int maxEntryChars) {
         this.parserRegistry = parserRegistry;
         this.chunkWriter = chunkWriter;
         this.serverNodeRepository = serverNodeRepository;
+        this.clock = clock;
         this.chunkSize = Math.max(1, chunkSize);
+        this.limits = new EntryStream.Limits(maxLineBytes, maxEntryLines, maxEntryChars);
     }
 
-    /** Outcome counters of a streamed ingestion; positions are absolute within the source. */
-    public record Result(long linesRead, long processedBytes, long ingested, long filtered, long skipped) {
+    /** Default limits (tests and tools). */
+    public LogIngestionService(LogParserRegistry parserRegistry, IngestionChunkWriter chunkWriter,
+                               ServerNodeRepository serverNodeRepository, Clock clock, int chunkSize) {
+        this(parserRegistry, chunkWriter, serverNodeRepository, clock, chunkSize,
+            EntryStream.Limits.defaults().maxLineBytes(), EntryStream.Limits.defaults().maxEntryLines(),
+            EntryStream.Limits.defaults().maxEntryChars());
+    }
+
+    /**
+     * Outcome of a streamed ingestion. {@code linesRead} / {@code processedBytes} are absolute positions in the
+     * source; the counters cover this run only.
+     */
+    public record Result(long linesRead, long processedBytes, long ingested, long filtered, long skipped,
+                         long redacted, long futureDated, Map<String, Long> skipReasons) {
     }
 
     /** Thrown between chunks when the worker thread is interrupted (shutdown); the job stays resumable. */
@@ -85,303 +97,169 @@ public class LogIngestionService {
         }
     }
 
-    public static boolean isInfrastructureNoise(String logLine) {
-        if (logLine == null || logLine.isBlank()) {
-            return false;
-        }
-
-        String upperLine = logLine.toUpperCase(java.util.Locale.ROOT);
-
-        // 1. ORM / data-access chatter and complete SQL statements.
-        //    SQL is matched structurally (e.g. "UPDATE <table> SET", "SELECT <col-list> ... FROM") so that business
-        //    messages merely containing words like "update" or "select" are NOT discarded.
-        if (upperLine.contains("MICROSOFT.ENTITYFRAMEWORKCORE") ||
-            upperLine.contains("EXECUTED DBCOMMAND") ||
-            upperLine.contains("EXECUTING DBCOMMAND") ||
-            upperLine.contains("COMMANDTYPE") ||
-            upperLine.contains("CONNECTION OPENED") ||
-            upperLine.contains("CONNECTION CLOSED") ||
-            SQL_STATEMENT.matcher(upperLine).find()) {
-            return true;
-        }
-
-        // 2. LINQ Lambda & Variable Bindings (case-insensitive)
-        if (upperLine.contains("WHERE(T =>") ||
-            upperLine.contains("WHERE(X =>") ||
-            upperLine.contains("WHERE(A =>") ||
-            upperLine.contains("WHERE(U =>") ||
-            upperLine.contains("__PHONE_") ||
-            upperLine.contains("__P_") ||
-            upperLine.contains("LINQTODB") ||
-            upperLine.contains("EXPRESSIONTREE") ||
-            upperLine.contains("=> T.") ||
-            upperLine.contains("=> X.") ||
-            upperLine.contains("=> A.") ||
-            upperLine.contains("=> U.")) {
-            return true;
-        }
-
-        // 3. EF Core Internals, Expression Trees & Compiler Traces (case-insensitive)
-        if (upperLine.contains("PARENTIDENTIFIERVALUECOMPARERS") ||
-            upperLine.contains("LIFTABLE CONSTANT:") ||
-            upperLine.contains("EXPRESSION<") ||
-            upperLine.contains("LAMBDAEXPRESSION") ||
-            upperLine.contains("PARAMETEREXPRESSION") ||
-            upperLine.contains("CONSTANTEXPRESSION") ||
-            upperLine.contains("METHODCALLEXPRESSION") ||
-            upperLine.contains("MEMBEREXPRESSION") ||
-            upperLine.contains("BINARYEXPRESSION") ||
-            upperLine.contains("UNARYEXPRESSION") ||
-            upperLine.contains("QUERYCOMPILATIONCONTEXT") ||
-            upperLine.contains("RELATIONALQUERYABLEMETHODTRANSLATINGEXPRESSIONVISITOR") ||
-            upperLine.contains("SHAPEDQUERYCOMPILINGEXPRESSIONVISITOR") ||
-            upperLine.contains("VALUEBUFFER") ||
-            upperLine.contains("K__BACKINGFIELD") ||
-            upperLine.contains("INSTANCE.<") ||
-            upperLine.contains("COMPILING QUERY")) {
-            return true;
-        }
-
-        // 4. Raw .NET Stack Traces and Framework Namespaces (case-insensitive)
-        if (upperLine.contains("AT SYSTEM.") ||
-            upperLine.contains("AT MICROSOFT.") ||
-            upperLine.contains("--- END OF STACK TRACE") ||
-            upperLine.contains("AT LAMBDA_") ||
-            upperLine.contains("SYSTEM.NET.HTTP") ||
-            upperLine.contains("SYSTEM.IO") ||
-            upperLine.contains("SYSTEM.DATA") ||
-            upperLine.contains("MICROSOFT.EXTENSIONS")) {
-            return true;
-        }
-
-        // 5. Additional database connection, command, and ORM lifecycle patterns
-        if (upperLine.contains("DBCOMMAND") ||
-            upperLine.contains("COMMANDTIMEOUT") ||
-            upperLine.contains("DBCONNECTION") ||
-            upperLine.contains("OPENING CONNECTION") ||
-            upperLine.contains("OPENED CONNECTION") ||
-            upperLine.contains("CLOSING CONNECTION") ||
-            upperLine.contains("CLOSED CONNECTION") ||
-            upperLine.contains("ORACLERELATIONALCOMMAND") ||
-            upperLine.contains("ORACLEEXECUTIONSTRATEGY") ||
-            upperLine.contains("MICROSOFT.ASPNETCORE") ||
-            upperLine.contains("FETCH FIRST")) {
-            return true;
-        }
-
-        // 6. Multi-line SQL clauses, stack frames and query fragments
-        String trimmed = upperLine.trim();
-        if (trimmed.startsWith("AT SYSTEM.") ||
-            trimmed.startsWith("AT MICROSOFT.") ||
-            trimmed.startsWith("--- END OF STACK TRACE") ||
-            trimmed.startsWith("--- END OF INNER EXCEPTION") ||
-            trimmed.startsWith("AT LAMBDA_") ||
-            trimmed.startsWith("SYSTEM.NET.HTTP") ||
-            trimmed.startsWith("SYSTEM.IO") ||
-            trimmed.startsWith("SYSTEM.DATA") ||
-            trimmed.startsWith("MICROSOFT.EXTENSIONS") ||
-            (trimmed.startsWith("AT ") && (trimmed.contains("(") || trimmed.contains(".")))) {
-            return true;
-        }
-        if (trimmed.startsWith("FROM ") ||
-            trimmed.startsWith("FROM\"") ||
-            trimmed.startsWith("FROM(") ||
-            trimmed.startsWith("WHERE ") ||
-            trimmed.startsWith("WHERE\"") ||
-            trimmed.startsWith("WHERE(") ||
-            trimmed.startsWith("LEFT JOIN") ||
-            trimmed.startsWith("INNER JOIN") ||
-            trimmed.startsWith("RIGHT JOIN") ||
-            trimmed.startsWith("CROSS JOIN") ||
-            trimmed.startsWith("JOIN ") ||
-            trimmed.startsWith("ORDER BY") ||
-            trimmed.startsWith("GROUP BY") ||
-            trimmed.startsWith("HAVING ") ||
-            trimmed.startsWith(") \"") ||
-            trimmed.startsWith(")\"") ||
-            trimmed.startsWith("),") ||
-            trimmed.startsWith("AND ") ||
-            trimmed.startsWith("OR ") ||
-            trimmed.startsWith("SET ") ||
-            trimmed.startsWith("VALUES ") ||
-            trimmed.startsWith("VALUES(") ||
-            trimmed.startsWith("SELECT ") ||
-            trimmed.startsWith("SELECT\"") ||
-            trimmed.startsWith("DECLARE") ||
-            trimmed.startsWith("BEGIN") ||
-            trimmed.startsWith("END;") ||
-            trimmed.contains("SQL%ROWCOUNT") ||
-            trimmed.contains("V_ROWCOUNT") ||
-            trimmed.startsWith("RETURNING ") ||
-            trimmed.startsWith("TYPE \"")) {
-            return true;
-        }
-
-        // 4. Standalone SQL fragments (quoted column projections and parentheses)
-        if (trimmed.startsWith("\"") && (trimmed.contains("\".\"") || trimmed.endsWith("\","))) {
-            return true;
-        }
-        if (trimmed.equals(")") || trimmed.equals(");") || trimmed.equals("(") || trimmed.equals("),")) {
-            return true;
-        }
-
-        return false;
+    /**
+     * The node lines are attributed to: the registered node's profile (zone, channel, minimum level), else an
+     * unregistered context with the application zone. {@code format} overrides the node's format when given.
+     */
+    public NodeContext nodeContext(String serverName, String format) {
+        return serverNodeRepository.findByName(serverName)
+            .map(n -> NodeContext.of(n, clock.getZone()))
+            .map(c -> format == null ? c : c.withFormat(format))
+            .orElseGet(() -> NodeContext.unregistered(serverName, format, clock.getZone()));
     }
 
-    /** Removes a UTF-8 byte-order mark and non-printable control characters from a raw line. */
-    static String sanitizeLine(String line) {
-        if (line == null) {
-            return null;
+    /** The registered node's context (with {@code format} when given), or empty when the node does not exist. */
+    public java.util.Optional<NodeContext> registeredNode(String serverName, String format) {
+        if (serverName == null) {
+            return java.util.Optional.empty();
         }
-        String cleaned = line.startsWith("\uFEFF") ? line.substring(1) : line;
-        return CONTROL_CHARS.matcher(cleaned).replaceAll("");
+        return serverNodeRepository.findByName(serverName)
+            .map(n -> NodeContext.of(n, clock.getZone()))
+            .map(c -> format == null ? c : c.withFormat(format));
     }
 
-    /** Ingests one line in its own transaction (live simulation, tests). Returns null for blank/noise/unparseable lines. */
-    public LogEntry ingestLogLine(String rawLine, String serverFormat, String serverNameFallback, boolean isOnline) {
-        String logLine = sanitizeLine(rawLine);
-        if (logLine == null || logLine.isBlank() || isInfrastructureNoise(logLine)) {
+    /**
+     * Ingests one entry (possibly multi-line) in its own transaction — the pipeline self-test and tests.
+     * Returns null when the text is filtered, skipped or not in the stated format.
+     */
+    public LogEntry ingestLogLine(String rawLine, String format, String serverName, boolean isOnline) {
+        if (rawLine == null || rawLine.isBlank()) {
             return null;
         }
-        PreparedLine prepared = parse(logLine, serverFormat, serverNameFallback, 1, 0);
-        if (prepared == null) {
+        NodeContext node = nodeContext(serverName, format);
+        LogParser parser = parserRegistry.forFormat(node.logFormat()).orElse(null);
+        if (parser == null) {
             return null;
         }
-        List<LogEntry> saved = writeWithRetry(List.of(prepared), isOnline, ChunkProgress.untracked());
+        List<PreparedLine> lines = new ArrayList<>(1);
+        try {
+            EntryStream stream = new EntryStream(new ByteArrayInputStream(rawLine.getBytes(StandardCharsets.UTF_8)),
+                node, parser, clock, limits, 0, 0, false);
+            while (stream.advance()) {
+                if (stream.current() != null) {
+                    lines.add(stream.current());
+                }
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("in-memory read failed", e); // cannot happen for a byte array
+        }
+        if (lines.isEmpty()) {
+            return null;
+        }
+        List<LogEntry> saved = writeWithRetry(lines, isOnline, ChunkProgress.untracked());
         return saved.isEmpty() ? null : saved.get(0);
     }
 
     /**
-     * Streams {@code reader} in chunks.
+     * Streams {@code in} in chunks.
      *
+     * @param in          the file from its first byte; {@code resumeBytes} are skipped here
      * @param jobId       job whose progress is committed with every chunk, or null (untracked)
-     * @param resumeLines lines already committed by an earlier run of the same job (skipped here)
-     * @param resumeBytes bytes corresponding to {@code resumeLines}
+     * @param resumeLines physical lines already committed by an earlier run of the same job
+     * @param resumeBytes byte offset of that resume point (always an entry boundary)
+     * @throws FormatMismatchException the file is not in the node's format (nothing was committed)
      */
-    public Result ingest(BufferedReader reader, String serverFormat, String serverName, boolean isOnline,
-                         Long jobId, long resumeLines, long resumeBytes) throws IOException {
-        long lineNo = 0;
-        String line;
-        while (lineNo < resumeLines && reader.readLine() != null) {
-            lineNo++;
+    public Result ingest(InputStream in, NodeContext node, boolean isOnline, Long jobId, long resumeLines, long resumeBytes)
+            throws IOException {
+        LogParser parser = parserRegistry.forFormat(node.logFormat()).orElseThrow(() -> new FormatMismatchException(
+            FormatMismatchException.UNSUPPORTED_FORMAT, "No parser exists for the log format '" + node.logFormat() + "'."));
+        if (resumeBytes > 0) {
+            try {
+                in.skipNBytes(resumeBytes);
+            } catch (EOFException e) {
+                throw new IllegalStateException("the file is shorter than its committed resume point (it was changed)");
+            }
         }
-        long bytes = resumeBytes;
-        long committedLine = lineNo;
-        long ingested = 0;
-        long filtered = 0;
-        long skipped = 0;
-        long pendingFiltered = 0;
-        long pendingSkipped = 0;
+        EntryStream stream = new EntryStream(in, node, parser, clock, limits, resumeLines, resumeBytes, true);
         List<PreparedLine> buffer = new ArrayList<>(chunkSize);
+        long committedLine = resumeLines;
+        long committedOffset = resumeBytes;
+        long ingested = 0;
+        long refused = 0;
 
-        while ((line = reader.readLine()) != null) {
-            lineNo++;
-            bytes += utf8Length(line) + 1;
-            String clean = sanitizeLine(line);
-            if (clean == null || clean.isBlank()) {
-                // blank lines are neither stored nor counted
-            } else if (isInfrastructureNoise(clean)) {
-                pendingFiltered++;
-            } else {
-                PreparedLine prepared = parse(clean, serverFormat, serverName, lineNo, bytes);
-                if (prepared == null) {
-                    pendingSkipped++;
-                } else {
-                    buffer.add(prepared);
-                }
+        while (stream.advance()) {
+            if (stream.current() != null) {
+                buffer.add(stream.current());
             }
             // Flush full chunks; also bound the uncommitted span when a file is mostly noise
-            if (buffer.size() >= chunkSize || lineNo - committedLine >= 20L * chunkSize) {
-                long[] r = flush(buffer, isOnline, jobId, lineNo, bytes, pendingFiltered, pendingSkipped);
+            if (stream.formatConfirmed() && (buffer.size() >= chunkSize || stream.lineNumber() - committedLine >= 20L * chunkSize)) {
+                long[] r = flush(buffer, isOnline, jobId, stream.lineNumber(), stream.endOffset(), stream.takePending());
                 ingested += r[0];
-                filtered += r[1];
-                skipped += r[2];
+                refused += r[1];
                 buffer.clear();
-                pendingFiltered = 0;
-                pendingSkipped = 0;
-                committedLine = lineNo;
+                committedLine = stream.lineNumber();
+                committedOffset = stream.endOffset();
                 if (Thread.currentThread().isInterrupted()) {
                     throw new IngestionInterruptedException();
                 }
             }
         }
-        if (!buffer.isEmpty() || lineNo > committedLine) {
-            long[] r = flush(buffer, isOnline, jobId, lineNo, bytes, pendingFiltered, pendingSkipped);
+        EntryStream.Pending rest = stream.takePending();
+        if (!buffer.isEmpty() || stream.endOffset() > committedOffset || stream.lineNumber() > committedLine
+                || rest.skipped() + rest.filtered() > 0) {
+            long[] r = flush(buffer, isOnline, jobId, stream.lineNumber(), stream.endOffset(), rest);
             ingested += r[0];
-            filtered += r[1];
-            skipped += r[2];
+            refused += r[1];
         }
-        return new Result(lineNo, bytes, ingested, filtered, skipped);
+        return new Result(stream.lineNumber(), stream.endOffset(), ingested, stream.filtered(), stream.skipped() + refused,
+            stream.redacted(), stream.futureDated(), stream.skipReasons());
     }
 
-    /** Untracked ingestion of a local file (development sample data). Returns the number of stored lines. */
-    public int ingestFile(File file, String serverFormat, String serverName, boolean isOnline) {
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
-            return (int) ingest(reader, serverFormat, serverName, isOnline, null, 0, 0).ingested();
-        } catch (IOException e) {
-            log.error("Failed to ingest file: {}", LogSanitizer.clean(file.getAbsolutePath()), e);
+    /** Untracked ingestion of a local file for a node (development sample data). Returns the stored entries. */
+    public long ingestFile(File file, NodeContext node, boolean isOnline) {
+        try (InputStream in = Files.newInputStream(file.toPath())) {
+            return ingest(in, node, isOnline, null, 0, 0).ingested();
+        } catch (IOException | FormatMismatchException e) {
+            log.error("Failed to ingest sample file {}: {}", LogSanitizer.clean(file.getName()), LogSanitizer.clean(e.getMessage()));
             return 0;
         }
     }
 
-    /** Development sample data: per-server sub-folders (format from the registered node) or a flat folder. */
-    public int ingestDirectory(File directory, boolean isOnline) {
-        if (!directory.exists() || !directory.isDirectory()) {
+    /**
+     * Development sample data: one sub-folder per registered node (folder name = node name). Folders that are
+     * not a registered node and files outside node folders are skipped — attribution is never guessed.
+     */
+    public long ingestDirectory(File directory, boolean isOnline) {
+        File[] nodeDirs = directory.isDirectory() ? directory.listFiles(File::isDirectory) : null;
+        if (nodeDirs == null) {
             return 0;
         }
-        int count = 0;
-        File[] serverDirs = directory.listFiles(f -> f.isDirectory() && !f.getName().equalsIgnoreCase("watch") && !f.getName().equalsIgnoreCase("processed"));
-        if (serverDirs != null && serverDirs.length > 0) {
-            for (File sDir : serverDirs) {
-                String serverName = sDir.getName();
-                Optional<ServerNode> nodeOpt = serverNodeRepository.findByName(serverName);
-                String format = nodeOpt.map(ServerNode::getLogFormat).orElse("STANDARD");
-                File[] logFiles = sDir.listFiles((dir, name) -> name.endsWith(".log") || name.endsWith(".txt"));
-                if (logFiles != null) {
-                    for (File logFile : logFiles) {
-                        count += ingestFile(logFile, format, serverName, isOnline);
-                    }
-                }
+        long count = 0;
+        for (File dir : nodeDirs) {
+            if (serverNodeRepository.findByName(dir.getName()).isEmpty()) {
+                log.debug("Sample folder '{}' is not a registered node; skipped", LogSanitizer.clean(dir.getName()));
+                continue;
             }
-        } else {
-            File[] files = directory.listFiles((dir, name) -> name.endsWith(".log") || name.endsWith(".txt"));
-            if (files != null) {
-                for (File file : files) {
-                    count += ingestFile(file, "STANDARD", "nib-superapp-srv01", isOnline);
+            NodeContext node = nodeContext(dir.getName(), null);
+            File[] logFiles = dir.listFiles((d, name) -> name.endsWith(".log") || name.endsWith(".txt"));
+            if (logFiles != null) {
+                for (File logFile : logFiles) {
+                    count += ingestFile(logFile, node, isOnline);
                 }
             }
         }
-        log.info("Completed directory ingestion: {} logs processed.", count);
+        log.info("Completed sample directory ingestion: {} entries stored.", count);
         return count;
     }
 
     // ------------------------------------------------------------------ internals
 
-    private PreparedLine parse(String logLine, String serverFormat, String serverNameFallback, long lineNo, long byteOffset) {
+    /**
+     * Writes one chunk with its progress. A chunk the database refuses is retried entry by entry; an entry that
+     * still fails is counted as skipped.
+     *
+     * @return {stored, refused by the database}
+     */
+    private long[] flush(List<PreparedLine> buffer, boolean isOnline, Long jobId, long lineNo, long bytes, EntryStream.Pending c) {
         try {
-            ParsedLogResult parsed = parserRegistry.parseLogLine(logLine, serverFormat, serverNameFallback);
-            if (parsed == null) {
-                log.debug("Unparseable log line skipped: {}", LogSanitizer.clean(logLine));
-                return null;
-            }
-            return new PreparedLine(parsed, logLine, serverNameFallback, LocalDateTime.now(), lineNo, byteOffset);
-        } catch (RuntimeException ex) {
-            log.warn("Skipping line {} that could not be parsed: {}", lineNo, LogSanitizer.clean(ex.getMessage()));
-            return null;
-        }
-    }
-
-    /** @return {ingested, filtered, skipped} actually recorded */
-    private long[] flush(List<PreparedLine> buffer, boolean isOnline, Long jobId, long lineNo, long bytes,
-                         long filtered, long skipped) {
-        try {
-            writeWithRetry(buffer, isOnline, new ChunkProgress(jobId, lineNo, bytes, buffer.size(), filtered, skipped));
-            return new long[] {buffer.size(), filtered, skipped};
+            writeWithRetry(buffer, isOnline, new ChunkProgress(jobId, lineNo, bytes, buffer.size(), c.filtered(), c.skipped(),
+                c.redacted(), c.futureDated()));
+            return new long[] {buffer.size(), 0};
         } catch (RuntimeException chunkFailure) {
             if (buffer.isEmpty()) {
                 throw chunkFailure; // nothing to isolate: the database itself is failing
             }
-            log.warn("Chunk ending at line {} could not be written ({}); retrying line by line",
+            log.warn("Chunk ending at line {} could not be written ({}); retrying entry by entry",
                 lineNo, LogSanitizer.clean(rootMessage(chunkFailure)));
         }
         long ok = 0;
@@ -389,21 +267,23 @@ public class LogIngestionService {
         for (int i = 0; i < buffer.size(); i++) {
             PreparedLine p = buffer.get(i);
             boolean last = i == buffer.size() - 1;
-            // Each line commits its own position; the last one also covers trailing filtered/skipped lines
+            // Each entry commits its own position; the last one also carries the chunk's other counters
             long position = last ? lineNo : p.lineNumber();
             long offset = last ? bytes : p.byteOffset();
-            long addFiltered = last ? filtered : 0;
-            long addSkipped = last ? skipped : 0;
+            ChunkProgress stored = last
+                ? new ChunkProgress(jobId, position, offset, 1, c.filtered(), c.skipped(), c.redacted(), c.futureDated())
+                : new ChunkProgress(jobId, position, offset, 1, 0, 0, 0, 0);
             try {
-                writeWithRetry(List.of(p), isOnline, new ChunkProgress(jobId, position, offset, 1, addFiltered, addSkipped));
+                writeWithRetry(List.of(p), isOnline, stored);
                 ok++;
             } catch (RuntimeException lineFailure) {
                 failed++;
-                log.warn("Skipping line {}: {}", p.lineNumber(), LogSanitizer.clean(rootMessage(lineFailure)));
-                writeWithRetry(List.of(), isOnline, new ChunkProgress(jobId, position, offset, 0, addFiltered, addSkipped + 1));
+                log.warn("Skipping the entry ending at line {}: {}", p.lineNumber(), LogSanitizer.clean(rootMessage(lineFailure)));
+                writeWithRetry(List.of(), isOnline, new ChunkProgress(jobId, position, offset, 0, stored.filtered(),
+                    stored.skipped() + 1, stored.redacted(), stored.futureDated()));
             }
         }
-        return new long[] {ok, filtered, skipped + failed};
+        return new long[] {ok, failed};
     }
 
     private List<LogEntry> writeWithRetry(List<PreparedLine> lines, boolean isOnline, ChunkProgress progress) {
@@ -430,23 +310,5 @@ public class LogIngestionService {
             root = root.getCause();
         }
         return root.getClass().getSimpleName() + ": " + root.getMessage();
-    }
-
-    private static int utf8Length(String s) {
-        int bytes = 0;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c < 0x80) {
-                bytes++;
-            } else if (c < 0x800) {
-                bytes += 2;
-            } else if (Character.isHighSurrogate(c)) {
-                bytes += 4;
-                i++;
-            } else {
-                bytes += 3;
-            }
-        }
-        return bytes;
     }
 }

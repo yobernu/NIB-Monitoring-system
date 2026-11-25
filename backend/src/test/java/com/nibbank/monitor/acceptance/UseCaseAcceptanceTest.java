@@ -78,7 +78,8 @@ class UseCaseAcceptanceTest extends AbstractIntegrationTest {
     @Test
     @DisplayName("UC-03 Operator uploads a log file; it is ingested asynchronously, attributed to its node, never twice")
     void uc03Upload() throws Exception {
-        String content = SUPERAPP + "\n   at System.Net.Http.HttpClient.SendAsync()\n";
+        String content = SUPERAPP + "\n   at System.Net.Http.HttpClient.SendAsync()\n"
+            + "2026-10-01 10:15:30.5000|20101|DEBUG|Microsoft.EntityFrameworkCore.Database.Command|Executed DbCommand (3ms)\n";
         MockMultipartFile file = new MockMultipartFile("file", "superapp-2026-10-01.log", "text/plain", content.getBytes(StandardCharsets.UTF_8));
         JsonNode job = uploadAndWait(file, "nib-superapp-srv01", "emeliya");
         assertEquals("COMPLETED", job.get("status").asText());

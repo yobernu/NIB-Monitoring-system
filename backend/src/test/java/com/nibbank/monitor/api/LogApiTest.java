@@ -1,7 +1,10 @@
 package com.nibbank.monitor.api;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.nibbank.monitor.entity.LogEntry;
+import com.nibbank.monitor.entity.ServerNode;
+import com.nibbank.monitor.repository.ServerNodeRepository;
 import com.nibbank.monitor.entity.TransactionTrace;
 import com.nibbank.monitor.support.AbstractIntegrationTest;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +23,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /** FR-1.2 upload, FR-3.1/3.3 log viewer filters, FR-7.2 stats, FR-7.3 simulation. */
 class LogApiTest extends AbstractIntegrationTest {
+
+    @Autowired ServerNodeRepository serverRepo;
 
     static final String TX_A_LINE = "2026-10-01 10:00:01.000 | INFO | nib-superapp-srv01 | TransferService | TX-A-100 | +251911223344 | 700012345678 | 100.00 | Customer transfer alpha";
     static final String TX_B_LINE = "2026-10-01 10:00:02.000 | ERROR | nib-superapp-srv01 | TransferService | TX-B-200 | +251922334455 | 700023456789 | 200.00 | Customer transfer beta failed";
@@ -281,14 +286,29 @@ class LogApiTest extends AbstractIntegrationTest {
         }
 
         @Test
-        @DisplayName("Blank lines are ignored; infrastructure noise is counted as filtered, not stored")
+        @DisplayName("Continuation lines stay with their entry; framework chatter is counted as filtered, not stored")
         void skipsBlankAndNoise() throws Exception {
-            String content = TX_A_LINE + "\n\n   \n   at System.Net.Http.HttpClient.SendAsync()\n--- End of stack trace from previous location ---\n" + TX_B_LINE + "\n";
+            String efCore = "2026-10-01 10:00:01.5000|20101|DEBUG|Microsoft.EntityFrameworkCore.Database.Command|Executed DbCommand (3ms)";
+            String content = TX_A_LINE + "\n\n   \n   at System.Net.Http.HttpClient.SendAsync()\n--- End of stack trace from previous location ---\n"
+                + efCore + "\nSELECT \"t\".\"Id\" FROM \"Transfers\" AS \"t\"\n" + TX_B_LINE + "\n";
             JsonNode job = uploadAndWait(file("x.log", content), "nib-superapp-srv01", "emeliya");
             assertEquals(2, job.get("ingestedCount").asInt());
-            assertEquals(2, job.get("filteredCount").asInt());
+            assertEquals(1, job.get("filteredCount").asInt());
             assertEquals(0, job.get("skippedCount").asInt());
+            assertEquals(content.getBytes(java.nio.charset.StandardCharsets.UTF_8).length, job.get("processedBytes").asLong());
             assertEquals(2, logRepo.count());
+            LogEntry alpha = logRepo.findByTransactionIdOrderByTimestampAsc("TX-A-100").get(0);
+            assertTrue(alpha.getExceptionDetails().contains("System.Net.Http.HttpClient.SendAsync"), "the stack trace belongs to its entry");
+        }
+
+        @Test
+        @DisplayName("A file that is not in the node's format is REJECTED (FORMAT_MISMATCH) and nothing is stored")
+        void wrongFormatIsRejected() throws Exception {
+            JsonNode job = uploadAndWait(file("pipe.log", TX_A_LINE + "\n" + TX_B_LINE), "nib-wso2-esb01", "emeliya");
+            assertEquals("REJECTED", job.get("status").asText());
+            assertEquals("FORMAT_MISMATCH", job.get("reasonCode").asText());
+            assertTrue(job.get("errorMessage").asText().contains("XML_BRACKETED"));
+            assertEquals(0, logRepo.count());
         }
 
         @Test
@@ -365,8 +385,16 @@ class LogApiTest extends AbstractIntegrationTest {
             assertTrue(err.get("message").asText().contains("job #" + first.get("id").asLong()));
             assertEquals(2, logRepo.count(), "nothing ingested twice");
 
-            JsonNode other = uploadAndWait(file("a.log", content), "nib-wso2-esb01", "emeliya");
-            assertEquals("COMPLETED", other.get("status").asText());
+            ServerNode second = serverRepo.save(new ServerNode("nib-superapp-srv02", "SuperApp 2", "10.10.10.12", "PROD", "ONLINE",
+                "CHANNEL_API", "PIPE_DELIMITED", "second channel node"));
+            try {
+                JsonNode other = uploadAndWait(file("a.log", content), "nib-superapp-srv02", "emeliya");
+                assertEquals("COMPLETED", other.get("status").asText());
+                assertEquals(2, logRepo.findAll().stream().filter(e -> "nib-superapp-srv02".equals(e.getServerName())).count());
+            } finally {
+                logRepo.deleteAllInBatch();
+                serverRepo.delete(second);
+            }
         }
 
         @Test

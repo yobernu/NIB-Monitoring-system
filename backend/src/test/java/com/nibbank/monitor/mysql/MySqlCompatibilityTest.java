@@ -18,8 +18,6 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
-import java.io.BufferedReader;
-import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -58,7 +56,8 @@ class MySqlCompatibilityTest {
             "2026-10-01 10:00:02.000 | ERROR | nib-superapp-srv01 | TransferService | TX-B-200 | +251922334455 | 700023456789 | 200.00 | Customer transfer beta failed",
             "2026-10-01 10:00:03.000 | INFO | nib-superapp-srv01 | HealthCheckService | Heartbeat OK",
             "2026-10-01 10:00:04.000 | INFO | nib-superapp-srv01 | BillerService | TXA-9 | - | - | - | Payment for invoice not settled");
-        ingestion.ingest(new BufferedReader(new StringReader(content)), "PIPE_DELIMITED", "nib-superapp-srv01", true, null, 0, 0);
+        ingestion.ingest(new java.io.ByteArrayInputStream(content.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+            ingestion.nodeContext("nib-superapp-srv01", null), true, null, 0, 0);
     }
 
     private List<String> search(String term, String scope) throws Exception {

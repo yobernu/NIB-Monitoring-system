@@ -148,7 +148,7 @@ public abstract class AbstractIntegrationTest {
         return ingest(line, "PIPE_DELIMITED", "nib-superapp-srv01", online);
     }
 
-    /** Polls an ingestion job until it is COMPLETED or FAILED and returns its JSON view. */
+    /** Polls an ingestion job until it reaches a terminal status and returns its JSON view. */
     protected JsonNode awaitJob(long jobId, String username) {
         JsonNode[] last = new JsonNode[1];
         org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(30))
@@ -157,7 +157,7 @@ public abstract class AbstractIntegrationTest {
                 last[0] = body(mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                     .get("/api/ingestion/jobs/" + jobId).with(as(username))).andReturn());
                 String status = last[0].path("status").asText();
-                return "COMPLETED".equals(status) || "FAILED".equals(status);
+                return java.util.Set.of("COMPLETED", "FAILED", "REJECTED", "DUPLICATE").contains(status);
             });
         return last[0];
     }

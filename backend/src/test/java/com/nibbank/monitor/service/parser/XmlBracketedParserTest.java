@@ -7,26 +7,32 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+import static com.nibbank.monitor.service.parser.ParserFixtures.node;
+import static com.nibbank.monitor.service.parser.ParserFixtures.rec;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** FR-1.3 — WSO2 ESB / EthSwitch IPS bracketed + XML strategy. */
+/** FR-1.3 — WSO2 ESB / EthSwitch bracketed strategy with ISO 20022 / JSON payloads. */
 class XmlBracketedParserTest {
 
     private final XmlBracketedParser parser = new XmlBracketedParser();
+    private final NodeContext esb = node("nib-wso2-esb01", "XML_BRACKETED");
+
+    private ParsedLogResult parsed(String text) {
+        ParseOutcome o = parser.parse(rec(text), esb);
+        assertTrue(o.isParsed(), () -> "expected parsed, got " + o.skipReason());
+        return o.result();
+    }
 
     @Test
-    @DisplayName("[TS] [LEVEL] [SERVER] [SERVICE] + XML tags")
+    @DisplayName("[TS] [LEVEL] [SERVER] [SERVICE] + flat XML")
     void parsesBracketedXmlLine() {
-        String line = "[2026-10-01 10:15:30.250] [INFO] [nib-wso2-esb01] [MediatorService] "
+        ParsedLogResult r = parsed("[2026-10-01 10:15:30.250] [INFO] [nib-wso2-esb01] [MediatorService] "
             + "<TransactionId>TX-NIB-10001</TransactionId><PhoneNumber>+251911223344</PhoneNumber>"
             + "<SenderAccount>700012345678</SenderAccount><Amount>2500.00</Amount><Currency>ETB</Currency>"
-            + "<Message>Mediating interbank transfer to EthSwitch IPS</Message>";
-
-        ParsedLogResult r = parser.parse(line, "fallback");
+            + "<Message>Mediating interbank transfer to EthSwitch IPS</Message>");
 
         assertEquals(LocalDateTime.of(2026, 10, 1, 10, 15, 30, 250_000_000), r.getTimestamp());
         assertEquals(LogLevel.INFO, r.getLogLevel());
-        assertEquals("nib-wso2-esb01", r.getServerName());
         assertEquals("MediatorService", r.getServiceName());
         assertEquals("TX-NIB-10001", r.getTransactionId());
         assertEquals("+251911223344", r.getPhoneNumber());
@@ -34,74 +40,77 @@ class XmlBracketedParserTest {
         assertEquals(0, new BigDecimal("2500.00").compareTo(r.getAmount()));
         assertEquals("ETB", r.getCurrency());
         assertEquals("Mediating interbank transfer to EthSwitch IPS", r.getMessage());
-        assertEquals("WSO2_ESB", r.getChannel());
+        assertNull(r.getChannel(), "channel comes from the node profile");
+        assertNull(r.getServerName());
     }
 
     @Test
     @DisplayName("Error line captures exception and response code")
     void parsesErrorWithExceptionAndResponseCode() {
-        String line = "[2026-10-01 10:17:00.600] [ERROR] [nib-wso2-esb01] [MediatorService] "
+        ParsedLogResult r = parsed("[2026-10-01 10:17:00.600] [ERROR] [nib-wso2-esb01] [MediatorService] "
             + "<TransactionId>TX-NIB-10003</TransactionId><ResponseCode>51</ResponseCode>"
             + "<Message>T24 Core returned debit failure: Insufficient Funds</Message>"
-            + "<Exception>com.temenos.t24.exception.PostingException: Insufficient available funds</Exception>";
-
-        ParsedLogResult r = parser.parse(line, null);
-
+            + "<Exception>com.temenos.t24.exception.PostingException: Insufficient available funds</Exception>");
         assertEquals(LogLevel.ERROR, r.getLogLevel());
         assertEquals("51", r.getResponseCode());
         assertEquals("com.temenos.t24.exception.PostingException: Insufficient available funds", r.getExceptionDetails());
     }
 
     @Test
-    @DisplayName("EthSwitch server gets the ETHSWITCH channel")
-    void ethswitchChannel() {
-        String line = "[2026-10-01 10:18:21.000] [INFO] [nib-ethswitch-gw01] [IpsGateway] <TransactionId>TX-9</TransactionId>";
-        assertEquals("ETHSWITCH", parser.parse(line, null).getChannel());
-    }
-
-    @Test
-    @DisplayName("HTML-escaped ISO 20022 pacs.002 envelope is decoded and mapped")
+    @DisplayName("HTML-escaped ISO 20022 pacs.002 envelope (comma millis) is decoded and mapped")
     void parsesEscapedIso20022Envelope() {
         String body = "<FPEnvelope><document:Document>"
             + "<OrgnlMsgId>IPS-MSG-001</OrgnlMsgId><OrgnlTxId>FT26209L6VB6</OrgnlTxId><TxSts>ACSC</TxSts>"
             + "<IntrBkSttlmAmt Ccy=\"ETB\">1500.75</IntrBkSttlmAmt>"
-            + "<Dbtr><Nm>Abebe Kebede</Nm></Dbtr><DbtrAcct><Id><Othr><Id>700084380207</Id></Othr></Id></DbtrAcct>"
-            + "<Cdtr><Nm>Almaz Tesfaye</Nm></Cdtr><CdtrAcct><Id><Othr><Id>1000123456789</Id></Othr></Id></CdtrAcct>"
-            + "<InstgAgt><FinInstnId><Othr><Id>CBETETAA</Id></Othr></FinInstnId></InstgAgt>"
+            + "<Dbtr><Nm>Test Debtor</Nm></Dbtr><DbtrAcct><Id><Othr><Id>700000000207</Id></Othr></Id></DbtrAcct>"
+            + "<Cdtr><Nm>Test Creditor</Nm></Cdtr><CdtrAcct><Id><Othr><Id>1000000000789</Id></Othr></Id></CdtrAcct>"
+            + "<InstgAgt><FinInstnId><Othr><Id>TESTETAA</Id></Othr></FinInstnId></InstgAgt>"
             + "<InstdAgt><FinInstnId><Othr><Id>NIBIETAA</Id></Othr></FinInstnId></InstdAgt>"
-            + "<Ustrd>School fees</Ustrd>"
-            + "</document:Document></FPEnvelope>";
+            + "<Ustrd>School fees</Ustrd></document:Document></FPEnvelope>";
         String escaped = body.replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
-        String line = "[2026-10-01 11:00:00,123] [INFO] [nib-ethswitch-gw01] [IpsInbound] " + escaped;
 
-        ParsedLogResult r = parser.parse(line, null);
+        ParsedLogResult r = parsed("[2026-10-01 11:00:00,123] [INFO] [nib-ethswitch-gw01] [IpsInbound] " + escaped);
 
-        assertEquals(LocalDateTime.of(2026, 10, 1, 11, 0, 0, 123_000_000), r.getTimestamp(), "comma millis must be accepted");
+        assertEquals(LocalDateTime.of(2026, 10, 1, 11, 0, 0, 123_000_000), r.getTimestamp());
         assertEquals("FT26209L6VB6", r.getTransactionId());
         assertEquals("IPS-MSG-001", r.getIpsMessageId());
         assertEquals("ACSC", r.getExecutionStatus());
         assertEquals(0, new BigDecimal("1500.75").compareTo(r.getAmount()));
         assertEquals("ETB", r.getCurrency());
-        assertEquals("700084380207", r.getAccountNumber());
-        assertEquals("1000123456789", r.getCreditorAccount());
-        assertEquals("Abebe Kebede", r.getDebtorName());
-        assertEquals("Almaz Tesfaye", r.getCreditorName());
-        assertEquals("CBETETAA", r.getSenderBank());
+        assertEquals("700000000207", r.getAccountNumber());
+        assertEquals("1000000000789", r.getCreditorAccount());
+        assertEquals("Test Debtor", r.getDebtorName());
+        assertEquals("Test Creditor", r.getCreditorName());
+        assertEquals("TESTETAA", r.getSenderBank());
         assertEquals("NIBIETAA", r.getReceiverBank());
         assertEquals("School fees", r.getRemarks());
-        assertNotNull(r.getMessage());
-        assertTrue(r.getMessage().contains("FT26209L6VB6"));
+        assertTrue(r.getMessage().contains("<OrgnlTxId>FT26209L6VB6</OrgnlTxId>"), "stored message is unescaped");
     }
 
     @Test
-    @DisplayName("WSO2 Carbon prefix with JSON payload")
+    @DisplayName("WSO2 Carbon layout with a pretty-printed, rejected pacs.002 on continuation lines")
+    void carbonMultiLineRejection() {
+        String entry = "[2026-10-01 11:05:00,001]  INFO {org.apache.synapse.mediators.builtin.LogMediator} - To: /ips/inbound, Payload:\n"
+            + "<FIToFIPmtStsRpt>\n"
+            + "  <TxInfAndSts>\n"
+            + "    <OrgnlTxId>FT26274QWE12</OrgnlTxId>\n"
+            + "    <TxSts>RJCT</TxSts>\n"
+            + "    <StsRsnInf><Rsn><Cd>AC04</Cd></Rsn><AddtlInf>Account closed</AddtlInf></StsRsnInf>\n"
+            + "  </TxInfAndSts>\n"
+            + "</FIToFIPmtStsRpt>";
+        ParsedLogResult r = parsed(entry);
+        assertEquals("org.apache.synapse.mediators.builtin.LogMediator", r.getServiceName());
+        assertEquals("FT26274QWE12", r.getTransactionId());
+        assertEquals("RJCT", r.getExecutionStatus());
+        assertEquals("AC04: Account closed", r.getReasonText());
+        assertTrue(r.getMessage().contains("<TxSts>RJCT</TxSts>"));
+    }
+
+    @Test
+    @DisplayName("WSO2 Carbon prefix with a JSON payload")
     void parsesWso2CarbonJsonPayload() {
-        String line = "[2026-07-27 21:20:07,817]  INFO {API_LOGGER} - Payload: {\"transactionId\":\"TX-JSON-1\",\"phoneNumber\":\"+251900000001\",\"amount\": 99.5,\"accountNumber\":\"700011112222\",\"status\":\"SUCCESS\"}";
-
-        ParsedLogResult r = parser.parse(line, null);
-
+        ParsedLogResult r = parsed("[2026-07-27 21:20:07,817]  INFO {API_LOGGER} - Payload: {\"transactionId\":\"TX-JSON-1\",\"phoneNumber\":\"+251900000001\",\"amount\": 99.5,\"accountNumber\":\"700011112222\",\"status\":\"SUCCESS\"}");
         assertEquals(LogLevel.INFO, r.getLogLevel());
-        assertEquals("nib-wso2-esb01", r.getServerName(), "default server when carbon prefix has no server");
         assertEquals("API_LOGGER", r.getServiceName());
         assertEquals("TX-JSON-1", r.getTransactionId());
         assertEquals("+251900000001", r.getPhoneNumber());
@@ -111,37 +120,30 @@ class XmlBracketedParserTest {
     }
 
     @Test
-    @DisplayName("Infra bracketed line without XML still produces a readable message")
+    @DisplayName("Infra bracketed line without XML keeps its text as the message")
     void infraLineWithoutXml() {
-        String line = "[2026-10-01 10:01:00.000] [WARN] [nib-wso2-esb01] [SynapseArtifactDeploymentStore] Thread pool worker queue reached 75% capacity";
-        ParsedLogResult r = parser.parse(line, null);
+        ParsedLogResult r = parsed("[2026-10-01 10:01:00.000] [WARN] [nib-wso2-esb01] [SynapseArtifactDeploymentStore] Thread pool worker queue reached 75% capacity");
         assertEquals(LogLevel.WARN, r.getLogLevel());
         assertNull(r.getTransactionId());
         assertEquals("Thread pool worker queue reached 75% capacity", r.getMessage());
     }
 
     @Test
-    @DisplayName("Very long free text is truncated to ~250 chars in message")
-    void longFreeTextTruncated() {
-        String line = "[2026-10-01 10:01:00.000] [INFO] [nib-wso2-esb01] [Svc] " + "y".repeat(1000);
-        assertTrue(parser.parse(line, null).getMessage().length() <= 253);
+    @DisplayName("Java stack trace on continuation lines goes to exception details")
+    void javaStackTrace() {
+        ParsedLogResult r = parsed("[2026-10-01 10:01:00,000] ERROR {org.apache.synapse.transport.passthru.TargetHandler} - I/O error\n"
+            + "java.io.IOException: Connection reset by peer\n\tat sun.nio.ch.SocketDispatcher.read0(Native Method)\n\t... 12 more");
+        assertEquals("I/O error", r.getMessage());
+        assertTrue(r.getExceptionDetails().startsWith("java.io.IOException"));
     }
 
     @Test
-    void supportsDetection() {
-        assertTrue(parser.supports("[2026] [INFO] [a] [b] x", null));
-        assertTrue(parser.supports("anything", "XML_BRACKETED"));
-        assertTrue(parser.supports("text <TransactionId>1</TransactionId>", null));
-        assertFalse(parser.supports("plain text line", "STANDARD"));
-        assertFalse(parser.supports(null, null));
-        assertFalse(parser.supports("  ", "XML_BRACKETED"));
-        assertFalse(parser.supports("[x] at System.Net.Http.HttpClient.Send()", "XML_BRACKETED"), "noise must be refused");
-    }
-
-    @Test
-    @DisplayName("Malformed / unclosed XML does not throw")
-    void malformedXmlDoesNotThrow() {
-        assertDoesNotThrow(() -> parser.parse("[2026-10-01 10:00:00] [INFO] [nib-wso2-esb01] [Svc] <TransactionId>TX-1<Amount>abc</Amount", null));
-        assertDoesNotThrow(() -> parser.parse("[[[[]]]] <<<>>> </ </", null));
+    @DisplayName("FR-1.3 / FR-2.2: other shapes and bad time stamps are skipped, never guessed")
+    void skipsWhatItCannotRead() {
+        assertEquals(ParseOutcome.UNRECOGNISED_FORMAT, parser.parse(rec("plain text line"), esb).skipReason());
+        assertEquals(ParseOutcome.UNRECOGNISED_FORMAT, parser.parse(rec("[2026-10-01 10:00:00] [NOPE] [a] [b] x"), esb).skipReason());
+        assertEquals(ParseOutcome.UNPARSEABLE_TIMESTAMP, parser.parse(rec("[2026-02-30 10:00:00] [INFO] [a] [b] x"), esb).skipReason());
+        assertDoesNotThrow(() -> parser.parse(rec("[2026-10-01 10:00:00] [INFO] [w] [Svc] <TransactionId>TX-1<Amount>abc</Amount"), esb));
+        assertDoesNotThrow(() -> parser.parse(rec("[[[[]]]] <<<>>> </ </"), esb));
     }
 }

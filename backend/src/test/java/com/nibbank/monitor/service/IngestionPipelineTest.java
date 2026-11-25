@@ -6,18 +6,26 @@ import com.nibbank.monitor.entity.ServerNode;
 import com.nibbank.monitor.entity.TransactionTrace;
 import com.nibbank.monitor.repository.IngestionJobRepository;
 import com.nibbank.monitor.repository.ServerNodeRepository;
+import com.nibbank.monitor.repository.AlertEventRepository;
+import com.nibbank.monitor.repository.LogEntryRepository;
+import com.nibbank.monitor.service.ingestion.ChunkProgress;
 import com.nibbank.monitor.service.ingestion.IngestionChunkWriter;
+import com.nibbank.monitor.service.ingestion.PreparedLine;
 import com.nibbank.monitor.service.parser.LogParserRegistry;
+import com.nibbank.monitor.service.parser.NodeContext;
 import com.nibbank.monitor.support.AbstractIntegrationTest;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.io.BufferedReader;
+import org.springframework.dao.DataIntegrityViolationException;
+
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.Reader;
-import java.io.StringReader;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -39,6 +47,10 @@ class IngestionPipelineTest extends AbstractIntegrationTest {
     @Autowired ServerNodeRepository nodes;
     @Autowired IngestionJobRepository jobs;
     @Autowired TransactionTemplate tx;
+    @Autowired Clock clock;
+    @Autowired LogEntryRepository logEntries;
+    @Autowired TransactionCorrelationService correlation;
+    @Autowired AlertEventRepository alerts;
 
     private static String line(int i, String level, String txId) {
         return String.format("2026-10-01 10:00:%02d.000 | %s | nib-superapp-srv01 | TransferService | %s | +2519110000%02d | 7000000000%02d | 10.00 | step %d",
@@ -46,7 +58,15 @@ class IngestionPipelineTest extends AbstractIntegrationTest {
     }
 
     private LogIngestionService pipeline(int chunkSize) {
-        return new LogIngestionService(parsers, writer, nodes, chunkSize);
+        return new LogIngestionService(parsers, writer, nodes, clock, chunkSize);
+    }
+
+    private NodeContext node(String name) {
+        return pipeline(1).nodeContext(name, "PIPE_DELIMITED");
+    }
+
+    private static InputStream bytes(String content) {
+        return new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8));
     }
 
     /** A job record driven directly by the test (WATCHER source: no background worker picks it up). */
@@ -58,86 +78,92 @@ class IngestionPipelineTest extends AbstractIntegrationTest {
     }
 
     @Test
-    @DisplayName("Lines are written in chunks; job progress, alerts and node counters are committed with them")
+    @DisplayName("Entries are written in chunks; progress (exact bytes), alerts and node counters are committed with them")
     void chunkedWriteWithProgress() throws Exception {
         ServerNode before = nodes.findByName("nib-superapp-srv01").orElseThrow();
         long total0 = before.getTotalLogCount(), errors0 = before.getErrorLogCount();
-        String content = String.join("\n",
+        String content = String.join("\r\n",
             line(1, "INFO", "TX-C-1"), line(2, "ERROR", "TX-C-1"), "   at System.Data.SqlClient.Execute()",
             line(3, "INFO", "TX-C-2"), "", line(4, "CRITICAL", "TX-C-3"), line(5, "INFO", "TX-C-3"));
         IngestionJob job = newJob();
 
-        LogIngestionService.Result r = pipeline(2).ingest(new BufferedReader(new StringReader(content)),
-            "PIPE_DELIMITED", "nib-superapp-srv01", true, job.getId(), 0, 0);
+        LogIngestionService.Result r = pipeline(2).ingest(bytes(content), node("nib-superapp-srv01"), true, job.getId(), 0, 0);
 
         assertEquals(7, r.linesRead());
+        assertEquals(content.getBytes(StandardCharsets.UTF_8).length, r.processedBytes(), "CRLF bytes counted exactly");
         assertEquals(5, r.ingested());
-        assertEquals(1, r.filtered());
+        assertEquals(0, r.filtered());
         assertEquals(0, r.skipped());
         IngestionJob saved = jobs.findById(job.getId()).orElseThrow();
         assertEquals(7, saved.getLinesRead());
         assertEquals(5, saved.getIngestedCount());
-        assertEquals(1, saved.getFilteredCount());
         assertEquals(r.processedBytes(), saved.getProcessedBytes());
 
         assertEquals(5, logRepo.count());
         assertEquals(3, traceRepo.count());
-        assertEquals(2, alertRepo.count(), "one alert per ERROR/CRITICAL line");
+        LogEntry error = logRepo.findAll().stream().filter(e -> "step 2".equals(e.getMessage())).findFirst().orElseThrow();
+        assertEquals("at System.Data.SqlClient.Execute()", error.getExceptionDetails(), "the stack frame stays with its entry");
+        assertEquals(2, alertRepo.count(), "one alert per ERROR/CRITICAL entry");
         ServerNode after = nodes.findByName("nib-superapp-srv01").orElseThrow();
         assertEquals(total0 + 5, after.getTotalLogCount());
         assertEquals(errors0 + 2, after.getErrorLogCount());
-        assertEquals("DEGRADED", after.getStatus(), "a CRITICAL line degrades the node");
+        assertEquals("DEGRADED", after.getStatus(), "a CRITICAL entry degrades the node");
         after.setStatus("ONLINE");
         nodes.save(after);
     }
 
     @Test
-    @DisplayName("Crash mid-file: committed chunks survive, the resume continues after them — every line stored exactly once")
+    @DisplayName("Crash mid-file: committed chunks survive, the resume continues at the committed byte offset — exactly once")
     void crashAndResumeIsExactlyOnce() throws Exception {
         List<String> lines = IntStream.rangeClosed(1, 7).mapToObj(i -> line(i, "INFO", "TX-R-" + (i % 3))).toList();
         String content = String.join("\n", lines) + "\n";
+        byte[] all = content.getBytes(StandardCharsets.UTF_8);
         IngestionJob job = newJob();
 
-        // The source dies while reading line 6: chunks [1,2] [3,4] are committed, line 5 is lost with the crash
-        Reader failing = new Reader() {
-            private final StringReader inner = new StringReader(String.join("\n", lines.subList(0, 5)) + "\n");
-            private boolean exhausted;
-            @Override public int read(char[] buf, int off, int len) throws IOException {
-                int n = inner.read(buf, off, len);
-                if (n < 0) {
-                    if (exhausted) throw new IOException("disk error");
-                    exhausted = true;
+        // The disk fails after line 6: entries 1-2 and 3-4 are committed, entry 5 is still buffered and lost with the crash
+        int failAt = String.join("\n", lines.subList(0, 6)).length() + 1;
+        InputStream failing = new InputStream() {
+            private int pos;
+            @Override public int read() throws IOException {
+                if (pos >= failAt) {
                     throw new IOException("disk error");
                 }
-                return n;
+                return all[pos++] & 0xFF;
             }
-            @Override public void close() { }
         };
-        assertThrows(IOException.class, () -> pipeline(2).ingest(new BufferedReader(failing, 16), "PIPE_DELIMITED",
-            "nib-superapp-srv01", true, job.getId(), 0, 0));
+        assertThrows(IOException.class, () -> pipeline(2).ingest(failing, node("nib-superapp-srv01"), true, job.getId(), 0, 0));
         IngestionJob crashed = jobs.findById(job.getId()).orElseThrow();
-        assertEquals(4, crashed.getLinesRead(), "resume point = last committed chunk");
+        assertEquals(4, crashed.getLinesRead(), "resume point = end of the last committed entry");
+        assertEquals(String.join("\n", lines.subList(0, 4)).length() + 1, crashed.getProcessedBytes());
         assertEquals(4, logRepo.count());
 
-        pipeline(2).ingest(new BufferedReader(new StringReader(content)), "PIPE_DELIMITED", "nib-superapp-srv01", true,
-            job.getId(), crashed.getLinesRead(), crashed.getProcessedBytes());
+        pipeline(2).ingest(bytes(content), node("nib-superapp-srv01"), true, job.getId(), crashed.getLinesRead(), crashed.getProcessedBytes());
 
         List<String> messages = logRepo.findAll().stream().map(LogEntry::getMessage).sorted().toList();
         assertEquals(IntStream.rangeClosed(1, 7).mapToObj(i -> "step " + i).sorted().toList(), messages);
         IngestionJob done = jobs.findById(job.getId()).orElseThrow();
         assertEquals(7, done.getLinesRead());
+        assertEquals(all.length, done.getProcessedBytes());
         assertEquals(7, done.getIngestedCount());
     }
 
     @Test
-    @DisplayName("NFR-3.3: a line the database rejects is skipped; the rest of its chunk is stored")
+    @DisplayName("NFR-3.3: an entry the database rejects is skipped; the rest of its chunk is stored")
     void badLineIsIsolated() throws Exception {
-        String overflowing = "2026-10-01 10:00:09.000 | INFO | nib-superapp-srv01 | TransferService | TX-BAD-1 | +251911000009 | 700000000009 | 99999999999999999999.99 | amount overflow";
-        String content = String.join("\n", line(1, "INFO", "TX-OK-1"), overflowing, line(3, "INFO", "TX-OK-3"));
+        IngestionChunkWriter refusing = new IngestionChunkWriter(logEntries, correlation, alerts, nodes, jobs) {
+            @Override
+            public List<LogEntry> write(List<PreparedLine> lines, boolean isOnline, ChunkProgress progress) {
+                if (lines.stream().anyMatch(l -> "TX-BAD-1".equals(l.toEntity(isOnline).getTransactionId()))) {
+                    throw new DataIntegrityViolationException("value rejected by the database");
+                }
+                return writer.write(lines, isOnline, progress);
+            }
+        };
+        LogIngestionService pipeline = new LogIngestionService(parsers, refusing, nodes, clock, 10);
+        String content = String.join("\n", line(1, "INFO", "TX-OK-1"), line(2, "INFO", "TX-BAD-1"), line(3, "INFO", "TX-OK-3"));
         IngestionJob job = newJob();
 
-        LogIngestionService.Result r = pipeline(10).ingest(new BufferedReader(new StringReader(content)),
-            "PIPE_DELIMITED", "nib-superapp-srv01", true, job.getId(), 0, 0);
+        LogIngestionService.Result r = pipeline.ingest(bytes(content), node("nib-superapp-srv01"), true, job.getId(), 0, 0);
 
         assertEquals(2, r.ingested());
         assertEquals(1, r.skipped());
@@ -146,6 +172,14 @@ class IngestionPipelineTest extends AbstractIntegrationTest {
         IngestionJob saved = jobs.findById(job.getId()).orElseThrow();
         assertEquals(3, saved.getLinesRead());
         assertEquals(1, saved.getSkippedCount());
+    }
+
+    @Test
+    @DisplayName("The file's node is authoritative: a server name written in the line does not re-attribute it")
+    void nodeIsAuthoritative() throws Exception {
+        pipeline(5).ingest(bytes(line(1, "INFO", "TX-ATTR-1").replace("nib-superapp-srv01", "nib-t24-core01")),
+            node("nib-superapp-srv01"), true, null, 0, 0);
+        assertEquals("nib-superapp-srv01", logRepo.findAll().get(0).getServerName());
     }
 
     @Test
@@ -162,7 +196,7 @@ class IngestionPipelineTest extends AbstractIntegrationTest {
                     sb.append(String.format("2026-10-01 10:%02d:%02d.000 | INFO | %s | Svc%d | TX-CC-%d | - | - | - | hop %d%n", t % 60, w, server, w, t, w));
                 }
                 String content = sb.toString();
-                tasks.add(() -> pipeline(5).ingest(new BufferedReader(new StringReader(content)), "PIPE_DELIMITED", server, true, null, 0, 0).ingested());
+                tasks.add(() -> pipeline(5).ingest(bytes(content), node(server), true, null, 0, 0).ingested());
             }
             long total = 0;
             for (Future<Long> f : pool.invokeAll(tasks)) {
@@ -185,7 +219,7 @@ class IngestionPipelineTest extends AbstractIntegrationTest {
     void pooledIdentifiers() throws Exception {
         long seedBefore = jdbc.queryForObject("SELECT next_val FROM id_generators WHERE gen_name = 'logs'", Long.class);
         String content = IntStream.rangeClosed(1, 20).mapToObj(i -> line(i, "INFO", "TX-ID-" + i)).collect(Collectors.joining("\n"));
-        pipeline(7).ingest(new BufferedReader(new StringReader(content)), "PIPE_DELIMITED", "nib-superapp-srv01", true, null, 0, 0);
+        pipeline(7).ingest(bytes(content), node("nib-superapp-srv01"), true, null, 0, 0);
         List<Long> ids = logRepo.findAll().stream().map(LogEntry::getId).toList();
         assertEquals(20, new HashSet<>(ids).size());
         assertTrue(ids.stream().allMatch(id -> id > 0));

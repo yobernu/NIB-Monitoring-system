@@ -28,10 +28,14 @@ public class ParsedLogResult {
     private String executionStatus;
     private String remarks;
     private BigDecimal amount;
-    private String currency = "ETB";
+    private String currency;
     private String channel;
     private String responseCode;
     private Integer hopSequence;
+    /** Level exactly as written by the source (DEBUG, TRACE, WARNING…), used for per-node minimum levels. */
+    private String rawLevel;
+    /** ISO 20022 reject reason (code and additional text) when present. */
+    private String reasonText;
 
     public ParsedLogResult() {
     }
@@ -227,5 +231,9 @@ public class ParsedLogResult {
     public void setRemarks(String remarks) {
         this.remarks = remarks;
     }
-}
 
+    public String getRawLevel() { return rawLevel; }
+    public void setRawLevel(String rawLevel) { this.rawLevel = rawLevel; }
+    public String getReasonText() { return reasonText; }
+    public void setReasonText(String reasonText) { this.reasonText = reasonText; }
+}

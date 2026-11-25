@@ -74,7 +74,8 @@ public class IngestionChunkWriter {
         }
         if (progress.tracked()) {
             jobRepository.recordProgress(progress.jobId(), progress.linesRead(), progress.processedBytes(),
-                progress.ingested(), progress.filtered(), progress.skipped(), LocalDateTime.now());
+                progress.ingested(), progress.filtered(), progress.skipped(), progress.redacted(), progress.futureDated(),
+                LocalDateTime.now());
         }
         return entries;
     }

@@ -19,6 +19,10 @@ public record IngestionJobDTO(
     long ingestedCount,
     long filteredCount,
     long skippedCount,
+    long redactedCount,
+    long futureDatedCount,
+    /** Machine-readable cause of a REJECTED / FAILED job (e.g. FORMAT_MISMATCH, NODE_NOT_REGISTERED). */
+    String reasonCode,
     String errorMessage,
     String createdBy,
     LocalDateTime createdAt,
@@ -39,7 +43,8 @@ public record IngestionJobDTO(
             : Duration.between(j.getStartedAt(), j.getFinishedAt() != null ? j.getFinishedAt() : LocalDateTime.now()).toMillis();
         return new IngestionJobDTO(j.getId(), j.getSource().name(), j.getFileName(), j.getServerName(), j.getStatus().name(),
             j.getTotalBytes(), Math.min(j.getProcessedBytes(), j.getTotalBytes()), percent, j.getLinesRead(),
-            j.getIngestedCount(), j.getFilteredCount(), j.getSkippedCount(), j.getErrorMessage(), j.getCreatedBy(),
+            j.getIngestedCount(), j.getFilteredCount(), j.getSkippedCount(), j.getRedactedCount(), j.getFutureDatedCount(),
+            j.getReasonCode(), j.getErrorMessage(), j.getCreatedBy(),
             j.getCreatedAt(), j.getStartedAt(), j.getFinishedAt(), duration);
     }
 }

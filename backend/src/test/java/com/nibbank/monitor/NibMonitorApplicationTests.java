@@ -173,9 +173,8 @@ class NibMonitorApplicationTests {
 
         long beforeCount = logEntryRepository.count();
         long ingested;
-        try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(
-                multipartFile.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
-            ingested = logIngestionService.ingest(reader, "PIPE_DELIMITED", "nib-superapp-srv01", true, null, 0, 0).ingested();
+        try (java.io.InputStream in = multipartFile.getInputStream()) {
+            ingested = logIngestionService.ingest(in, logIngestionService.nodeContext("nib-superapp-srv01", null), true, null, 0, 0).ingested();
         } catch (java.io.IOException e) {
             throw new IllegalStateException(e);
         }

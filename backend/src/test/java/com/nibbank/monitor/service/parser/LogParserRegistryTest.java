@@ -1,51 +1,49 @@
 package com.nibbank.monitor.service.parser;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** FR-1.3 — strategy selection / precedence. */
+/** Strict routing: one parser per registered node format, no cross-format fallback. */
 class LogParserRegistryTest {
 
-    private final LogParserRegistry registry =
-        new LogParserRegistry(new PipeDelimitedParser(), new XmlBracketedParser(), new StandardLogParser());
+    private final LogParserRegistry registry = new LogParserRegistry(
+        List.of(new PipeDelimitedParser(), new XmlBracketedParser(), new T24LogParser()));
 
     @Test
-    void pipeLineIsRoutedToPipeParser() {
-        ParsedLogResult r = registry.parseLogLine(
-            "2026-10-01 10:00:00 | INFO | nib-superapp-srv01 | Svc | TX-1 | +251911000001 | 700000000001 | 1.00 | ok",
-            "STANDARD", "x");
-        assertEquals("SUPERAPP", r.getChannel());
-        assertEquals("TX-1", r.getTransactionId());
+    void routesByFormat() {
+        assertInstanceOf(PipeDelimitedParser.class, registry.forFormat("PIPE_DELIMITED").orElseThrow());
+        assertInstanceOf(XmlBracketedParser.class, registry.forFormat("xml_bracketed").orElseThrow());
+        assertInstanceOf(T24LogParser.class, registry.forFormat("STRUCTURED_TEXT").orElseThrow());
+        assertEquals(Set.of("PIPE_DELIMITED", "XML_BRACKETED", "STRUCTURED_TEXT"), registry.formats());
     }
 
     @Test
-    void bracketedLineIsRoutedToXmlParser() {
-        ParsedLogResult r = registry.parseLogLine(
-            "[2026-10-01 10:00:00] [INFO] [nib-wso2-esb01] [Svc] <TransactionId>TX-2</TransactionId>",
-            "XML_BRACKETED", "x");
-        assertEquals("WSO2_ESB", r.getChannel());
-        assertEquals("TX-2", r.getTransactionId());
+    @DisplayName("STANDARD is the historical alias of the T24 structured-text format")
+    void standardAlias() {
+        assertInstanceOf(T24LogParser.class, registry.forFormat("STANDARD").orElseThrow());
     }
 
     @Test
-    void plainLineFallsBackToStandardParser() {
-        ParsedLogResult r = registry.parseLogLine(
-            "2026-10-01 10:00:00 [INFO] nib-t24-core01 Core: TX-3 ok", "STRUCTURED_TEXT", "nib-t24-core01");
-        assertEquals("T24_CORE", r.getChannel());
-        assertEquals("TX-3", r.getTransactionId());
+    void unknownFormatHasNoParser() {
+        assertTrue(registry.forFormat("JSON_LINES").isEmpty());
+        assertTrue(registry.forFormat(null).isEmpty());
     }
 
     @Test
-    void nullBlankAndNoiseReturnNull() {
-        assertNull(registry.parseLogLine(null, "STANDARD", "x"));
-        assertNull(registry.parseLogLine("   ", "STANDARD", "x"));
-        assertNull(registry.parseLogLine("   at System.Net.Http.HttpClient.SendAsync()", "STANDARD", "x"));
+    @DisplayName("A pipe line is not re-interpreted by another format's parser")
+    void noCrossFormatFallback() {
+        LogRecord pipe = ParserFixtures.rec("2026-10-01 10:00:00 | INFO | srv | Svc | hello");
+        NodeContext t24 = ParserFixtures.node("nib-t24-core01", "STRUCTURED_TEXT");
+        assertFalse(registry.forFormat("STRUCTURED_TEXT").orElseThrow().parse(pipe, t24).isParsed());
     }
 
     @Test
-    void fragmentOnPipeServerIsNotAbsorbedByStandardParser() {
-        // A continuation fragment from a PIPE_DELIMITED server should not become a bogus log entry
-        assertNull(registry.parseLogLine("continuation fragment without pipes", "PIPE_DELIMITED", "nib-superapp-srv01"));
+    void duplicateFormatsAreRefused() {
+        assertThrows(IllegalStateException.class, () -> new LogParserRegistry(List.of(new T24LogParser(), new T24LogParser())));
     }
 }
