@@ -197,6 +197,14 @@ export const incidentsApi = {
   getAssignees: () => api.get('/incidents/assignees'),
 };
 
+/** ROLE_ADMIN: data-retention policy and purge (the PII audit ledger, incidents and users are never purged). */
+export const adminApi = {
+  /** { enabled, logsDays, tracesDays, alertsDays, archiveDays, schedule, neverPurged, archivesNeverPurged, lastRun } */
+  getRetention: () => api.get('/admin/retention'),
+  /** Runs a purge now → { startedAt, finishedAt, triggeredBy, logsDeleted, tracesDeleted, hopsDeleted, alertsDeleted, jobsDeleted, filesDeleted } */
+  runRetention: () => api.post('/admin/retention/run', null, { timeout: UPLOAD_TIMEOUT_MS }),
+};
+
 export const auditApi = {
   /** PII access ledger. params: { operator, recordId, from: 'YYYY-MM-DD', to: 'YYYY-MM-DD', page, size } */
   getPiiAudit: (params) => api.get('/audit/pii', { params }),

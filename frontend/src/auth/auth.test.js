@@ -16,7 +16,7 @@ describe('permissions', () => {
   });
 
   it('visible tabs per persona (RBAC table)', () => {
-    expect(visibleTabs(PERSONAS.admin)).toEqual(['dashboard', 'transactions', 'servers', 'logs', 'users', 'alerts', 'incidents', 'ingestion', 'audit']);
+    expect(visibleTabs(PERSONAS.admin)).toEqual(['dashboard', 'transactions', 'servers', 'logs', 'users', 'alerts', 'incidents', 'ingestion', 'audit', 'retention']);
     expect(visibleTabs(PERSONAS.operator)).toEqual(['dashboard', 'transactions', 'servers', 'logs', 'alerts', 'incidents', 'ingestion']);
     expect(visibleTabs(PERSONAS.auditor)).toEqual(['dashboard', 'transactions', 'servers', 'logs', 'audit']);
     expect(visibleTabs(PERSONAS.support)).toEqual(['dashboard', 'transactions', 'servers', 'logs']);

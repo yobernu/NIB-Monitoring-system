@@ -79,10 +79,13 @@ describe('routing & guards', () => {
     expect(await screen.findByText('page:overview')).toBeInTheDocument();
   });
 
-  it('a page outside the role redirects to the first allowed page', async () => {
+  it('a page outside the role shows "No access" with a link to the first allowed page', async () => {
+    const user = userEvent.setup();
     visit('/users', PERSONAS.support);
+    expect(await screen.findByText('No access')).toBeInTheDocument();
+    expect(screen.queryByText('page:users')).toBeNull();
+    await user.click(screen.getByRole('link', { name: 'Go to Overview' }));
     expect(await screen.findByText('page:overview')).toBeInTheDocument();
-    expect(window.location.pathname).toBe('/');
   });
 
   it('unknown paths render the 404 page inside the shell', async () => {
@@ -129,14 +132,14 @@ describe('sidebar', () => {
     expect(within(nav()).getByRole('link', { name: 'PII audit log' })).toHaveAttribute('href', '/audit');
   });
 
-  it('AUDITOR can deep-link to /audit but /incidents redirects to the overview', async () => {
+  it('AUDITOR can deep-link to /audit but /incidents shows "No access"', async () => {
     const { unmount } = visit('/audit', PERSONAS.auditor);
     expect(await screen.findByText('page:audit')).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'PII audit log' })).toBeInTheDocument();
     unmount();
     visit('/incidents', PERSONAS.auditor);
-    expect(await screen.findByText('page:overview')).toBeInTheDocument();
-    expect(window.location.pathname).toBe('/');
+    expect(await screen.findByText('No access')).toBeInTheDocument();
+    expect(screen.queryByText('page:incidents')).toBeNull();
   });
 
   it('OPERATOR has Incidents (Operations group) but not the PII audit log', async () => {

@@ -242,10 +242,12 @@ describe('App — permission-based UI (least privilege)', () => {
     expect(logsApi.getLogs).not.toHaveBeenCalled();
   });
 
-  it('a deep link to a forbidden page redirects to the overview', async () => {
+  it('a deep link to a forbidden page shows "No access" (UAT N-2) and loads nothing of it', async () => {
     visit('/users', PERSONAS.support);
-    await screen.findByText('Customer transfer');
-    expect(window.location.pathname).toBe('/');
+    expect(await screen.findByText('No access')).toBeInTheDocument();
+    expect(screen.getByText(/does not include access to Users & Roles/)).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/users');
+    expect(screen.getByRole('link', { name: 'Go to Overview' })).toHaveAttribute('href', '/');
   });
 
   it('/auth/me revalidation refreshes permissions (e.g. role revoked server-side)', async () => {

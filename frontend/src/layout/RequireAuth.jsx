@@ -4,7 +4,7 @@ import { useSession } from '../state/SessionProvider';
 import { visibleTabs } from '../auth/permissions';
 import ChangePasswordDialog from '../components/ChangePasswordDialog';
 import NoAccessPage from '../pages/NoAccessPage';
-import { TAB_PATHS } from './navigation';
+import { TAB_PATHS, TAB_TITLES } from './navigation';
 
 /**
  * Gate for every authenticated route:
@@ -30,11 +30,14 @@ export function RequireAuth() {
   return <Outlet />;
 }
 
-/** Route-level permission guard: a page the user may not see redirects to the first allowed page. */
+/**
+ * Route-level permission guard: a page the user may not see is not loaded; the "No access" page says so and links to
+ * the first page the user may open (UAT N-2) — a silent redirect would hide why the link did not work.
+ */
 export function RequireTab({ tab, children }) {
   const { user } = useSession();
   const allowed = visibleTabs(user);
   if (allowed.includes(tab)) return children;
   if (allowed.length === 0) return <NoAccessPage />;
-  return <Navigate to={TAB_PATHS[allowed[0]]} replace />;
+  return <NoAccessPage pageTitle={TAB_TITLES[tab] || tab} homePath={TAB_PATHS[allowed[0]]} homeTitle={TAB_TITLES[allowed[0]]} />;
 }

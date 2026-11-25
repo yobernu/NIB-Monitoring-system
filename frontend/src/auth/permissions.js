@@ -41,6 +41,7 @@ export function visibleTabs(user) {
   if (hasPermission(user, PERMISSIONS.ALERTS_MANAGE)) tabs.push('alerts', 'incidents');
   if (hasPermission(user, PERMISSIONS.SERVERS_MANAGE)) tabs.push('ingestion');
   if (hasPermission(user, PERMISSIONS.PII_DECRYPT)) tabs.push('audit');
+  if (isAdmin(user)) tabs.push('retention');
   return tabs;
 }
 
