@@ -14,6 +14,14 @@ import java.util.Optional;
 @Repository
 public interface ServerNodeRepository extends JpaRepository<ServerNode, Long> {
     Optional<ServerNode> findByName(String name);
+
+    /**
+     * Row lock on a node: ingestion decisions for one node (duplicate / new) are serialised across uploads, the
+     * watcher and any other thread, so the same file is never accepted twice.
+     */
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT s FROM ServerNode s WHERE s.name = :name")
+    Optional<ServerNode> lockByName(@Param("name") String name);
     List<ServerNode> findAllByOrderByCreatedAtAsc();
     long countByStatus(String status);
 

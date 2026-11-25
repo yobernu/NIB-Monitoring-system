@@ -23,11 +23,14 @@ public class ServerController {
 
     private final ServerNodeRepository serverNodeRepository;
     private final LogEntryRepository logEntryRepository;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
     public ServerController(ServerNodeRepository serverNodeRepository,
-                            LogEntryRepository logEntryRepository) {
+                            LogEntryRepository logEntryRepository,
+                            org.springframework.context.ApplicationEventPublisher events) {
         this.serverNodeRepository = serverNodeRepository;
         this.logEntryRepository = logEntryRepository;
+        this.events = events;
     }
 
     /**
@@ -111,6 +114,7 @@ public class ServerController {
         applyProfile(node, request);
         ServerNode saved = serverNodeRepository.save(node);
         securityAudit.info("SERVER_CREATED by={} server={}", authentication.getName(), saved.getName());
+        events.publishEvent(new com.nibbank.monitor.service.watcher.NodeRegisteredEvent(saved.getName()));
         return ResponseEntity.status(org.springframework.http.HttpStatus.CREATED).body(saved);
     }
 

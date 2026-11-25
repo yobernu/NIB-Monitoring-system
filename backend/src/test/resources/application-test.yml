@@ -3,7 +3,8 @@
 spring:
   datasource:
     # IGNORECASE mirrors MySQL's case-insensitive utf8mb4_0900_ai_ci collation
-    url: jdbc:h2:mem:nibtest;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;IGNORECASE=TRUE;NON_KEYWORDS=TIMESTAMP,USER,VALUE
+    # One database per Spring test context: contexts with other properties must not share data or job queues
+    url: jdbc:h2:mem:nibtest-${random.uuid};MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;IGNORECASE=TRUE;NON_KEYWORDS=TIMESTAMP,USER,VALUE
     username: sa
     password:
     driver-class-name: org.h2.Driver

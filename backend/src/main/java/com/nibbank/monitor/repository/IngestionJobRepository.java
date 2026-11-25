@@ -45,4 +45,33 @@ public interface IngestionJobRepository extends JpaRepository<IngestionJob, Long
     @Modifying
     @Query("DELETE FROM IngestionJob j WHERE j.finishedAt < :cutoff AND j.status IN :statuses")
     int deleteFinishedBefore(@Param("cutoff") LocalDateTime cutoff, @Param("statuses") Collection<Status> statuses);
+
+    // ------------------------------------------------------------------ dispatcher (the database is the queue)
+
+    /** QUEUED jobs and RETRYING jobs whose back-off has elapsed, oldest first. */
+    @Query("SELECT j FROM IngestionJob j WHERE j.status = com.nibbank.monitor.entity.IngestionJob.Status.QUEUED "
+        + "OR (j.status = com.nibbank.monitor.entity.IngestionJob.Status.RETRYING AND j.nextRetryAt <= :now) ORDER BY j.id")
+    List<IngestionJob> findDispatchable(@Param("now") LocalDateTime now, Pageable page);
+
+    List<IngestionJob> findByStatusOrderByIdAsc(Status status);
+
+    long countByStatus(Status status);
+
+    /** Conditional hand-over to a worker: only one dispatcher pass can win a job. */
+    @Modifying
+    @Query("UPDATE IngestionJob j SET j.status = com.nibbank.monitor.entity.IngestionJob.Status.RUNNING, "
+        + "j.startedAt = COALESCE(j.startedAt, :now), j.updatedAt = :now WHERE j.id = :id AND j.status = :expected")
+    int markRunning(@Param("id") Long id, @Param("expected") Status expected, @Param("now") LocalDateTime now);
+
+    /** A RUNNING job no worker of this instance is executing (crash, restart, lost status write) goes back to the queue. */
+    @Modifying
+    @Query("UPDATE IngestionJob j SET j.status = com.nibbank.monitor.entity.IngestionJob.Status.QUEUED, j.updatedAt = :now "
+        + "WHERE j.id = :id AND j.status = com.nibbank.monitor.entity.IngestionJob.Status.RUNNING AND j.updatedAt < :staleBefore")
+    int requeueRunning(@Param("id") Long id, @Param("staleBefore") LocalDateTime staleBefore, @Param("now") LocalDateTime now);
+
+    /** Same content for the same node in any of the given states (the newest first). */
+    List<IngestionJob> findByChecksumSha256AndServerNameAndStatusInOrderByIdDesc(String checksumSha256, String serverName,
+                                                                               Collection<Status> statuses);
+
+    Optional<IngestionJob> findFirstBySpoolPathAndStatusIn(String spoolPath, Collection<Status> statuses);
 }

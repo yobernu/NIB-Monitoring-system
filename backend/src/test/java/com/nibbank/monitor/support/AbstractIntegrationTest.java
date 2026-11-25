@@ -58,9 +58,9 @@ public abstract class AbstractIntegrationTest {
 
     @BeforeEach
     void wipeTelemetry() {
-        // Uploads from a previous test may still be finishing on the ingestion worker
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(20)).until(() ->
-            jdbc.queryForObject("SELECT COUNT(*) FROM ingestion_jobs WHERE source = 'UPLOAD' AND status IN ('QUEUED','RUNNING')", Integer.class) == 0);
+        // Jobs from a previous test may still be finishing on an ingestion worker
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(30)).until(() ->
+            jdbc.queryForObject("SELECT COUNT(*) FROM ingestion_jobs WHERE status IN ('QUEUED','RUNNING')", Integer.class) == 0);
         jdbc.update("DELETE FROM ingestion_jobs");
         incidentRepo.deleteAllInBatch();
         // The PII audit repository is append-only by design; tests clear it with SQL (no triggers on H2).

@@ -29,6 +29,10 @@ server:
       enabled: false
 
 spring:
+  task:
+    scheduling:
+      pool:
+        size: 4               # rules, time-outs, retention and the watcher never wait for each other
   application:
     name: nib-monitor
 
@@ -126,10 +130,16 @@ nib:
     ingestion:
       directory: ./data/logs
     watcher:
-      # Comma-separated list of incoming directories (RAD FR-1.1)
+      # Comma-separated list of incoming directories (RAD FR-1.1); one sub-folder per node (created automatically)
       directories: ${NIB_LOG_WATCHER_DIRS:./data/logs/watch/incoming}
       interval-ms: 3000
-      min-file-age-ms: 2000
+      # A file is taken once size and modification time are unchanged over this many scans spanning min-stable-ms
+      stable-scans: 2
+      min-stable-ms: 5000
+      max-depth: 4                  # folder levels below a node folder
+      max-file-bytes: ${NIB_WATCHER_MAX_FILE_BYTES:5368709120}   # 5 GiB (also the decompressed limit of .gz files)
+      gzip-max-ratio: 200
+      node-folder-permissions: ${NIB_WATCHER_NODE_FOLDER_PERMISSIONS:rwxrwx---}
   export:
     max-rows: ${NIB_EXPORT_MAX_ROWS:10000}
   logs:
@@ -141,8 +151,9 @@ nib:
     # One-shot recovery after a failed migration (see config/FlywayConfig); never leave it on
     repair-before-migrate: ${NIB_FLYWAY_REPAIR:false}
   ingestion:
-    chunk-size: 500                 # lines per database transaction
-    workers: 1                      # background upload workers
+    chunk-size: 500                 # entries per database transaction
+    workers: ${NIB_INGESTION_WORKERS:3}  # parallel ingestion jobs (at most one per node)
+    dispatch-interval-ms: 2000
     max-queued-uploads: ${NIB_INGESTION_MAX_QUEUED:20}
     # Private copies of uploads while they are processed (deleted afterwards). Keep on an encrypted volume.
     spool-dir: ${NIB_INGESTION_SPOOL_DIR:./data/spool}

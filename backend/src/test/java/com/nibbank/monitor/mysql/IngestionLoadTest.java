@@ -2,7 +2,11 @@ package com.nibbank.monitor.mysql;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nibbank.monitor.entity.IngestionJob;
+import com.nibbank.monitor.repository.IngestionJobRepository;
+import com.nibbank.monitor.service.ingestion.IngestionDispatcher;
+import com.nibbank.monitor.service.ingestion.IngestionJobRegistry;
 import com.nibbank.monitor.service.ingestion.IngestionJobService;
+import com.nibbank.monitor.service.watcher.WatchFolderLayout;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -58,7 +62,9 @@ class IngestionLoadTest {
     }
 
     @Autowired JdbcTemplate jdbc;
-    @Autowired IngestionJobService jobs;
+    @Autowired IngestionJobRegistry registry;
+    @Autowired IngestionDispatcher dispatcher;
+    @Autowired IngestionJobRepository jobRepo;
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
 
@@ -75,22 +81,32 @@ class IngestionLoadTest {
             }
         }
 
-        // ---- ingestion (sequential per node, like the watcher)
+        // ---- ingestion through the folder path: claimed like the watcher does, run by the dispatcher (≤ 1 job per node)
         StringBuilder report = new StringBuilder("# NiB Monitor — ingestion & query load test\n\n");
         report.append("| Node file | Lines | Stored | Filtered | Seconds | Lines/s |\n|---|---:|---:|---:|---:|---:|\n");
+        WatchFolderLayout layout = new WatchFolderLayout(Files.createTempDirectory(dir, "watch"));
+        layout.prepare();
         long started = System.nanoTime();
-        long stored = 0;
+        List<Long> jobIds = new ArrayList<>();
         for (Map.Entry<String, Path> e : files.entrySet()) {
             Path f = e.getValue();
-            long t0 = System.nanoTime();
-            IngestionJob job = jobs.createWatcherJob(f.getFileName().toString(), e.getKey(), format(e.getKey()),
-                IngestionJobService.sha256(f), Files.size(f), f);
-            IngestionJob done = jobs.run(job.getId());
-            double sec = (System.nanoTime() - t0) / 1e9;
+            IngestionJobRegistry.Claim claim = registry.claimWatcherFile(layout, f.getFileName().toString(), e.getKey(),
+                format(e.getKey()), IngestionJobService.sha256(f), Files.size(f), e.getKey() + "/" + f.getFileName());
+            WatchFolderLayout.moveAtomically(f, Path.of(claim.job().getSpoolPath()));
+            registry.claimed(claim.job().getId());
+            jobIds.add(claim.job().getId());
+        }
+        dispatcher.wakeUp();
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofHours(2)).pollInterval(java.time.Duration.ofSeconds(1))
+            .until(() -> jobIds.stream().allMatch(id -> jobRepo.findById(id).orElseThrow().getStatus().isTerminal()));
+        long stored = 0;
+        for (Long id : jobIds) {
+            IngestionJob done = jobRepo.findById(id).orElseThrow();
             assertEquals(IngestionJob.Status.COMPLETED, done.getStatus(), done.getErrorMessage());
+            double sec = java.time.Duration.between(done.getStartedAt(), done.getFinishedAt()).toMillis() / 1000.0;
             stored += done.getIngestedCount();
-            report.append(String.format("| %s | %,d | %,d | %,d | %.1f | %,.0f |%n", e.getKey(), done.getLinesRead(),
-                done.getIngestedCount(), done.getFilteredCount(), sec, done.getLinesRead() / sec));
+            report.append(String.format("| %s | %,d | %,d | %,d | %.1f | %,.0f |%n", done.getServerName(), done.getLinesRead(),
+                done.getIngestedCount(), done.getFilteredCount(), sec, done.getLinesRead() / Math.max(sec, 0.001)));
         }
         double totalSec = (System.nanoTime() - started) / 1e9;
         long rows = jdbc.queryForObject("SELECT COUNT(*) FROM logs", Long.class);

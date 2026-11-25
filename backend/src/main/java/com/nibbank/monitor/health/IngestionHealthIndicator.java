@@ -5,7 +5,7 @@ import org.springframework.boot.actuate.health.Health;
 import org.springframework.boot.actuate.health.HealthIndicator;
 import org.springframework.stereotype.Component;
 
-/** {@code ingestion}: the upload spool is writable and the background worker accepts jobs. */
+/** {@code ingestion}: the upload spool is writable and the ingestion workers accept jobs. */
 @Component("ingestion")
 public class IngestionHealthIndicator implements HealthIndicator {
 
@@ -24,6 +24,9 @@ public class IngestionHealthIndicator implements HealthIndicator {
             .withDetail("workerAvailable", s.workerAvailable())
             .withDetail("queuedUploads", s.queuedUploads())
             .withDetail("runningJobs", s.runningJobs())
+            .withDetail("retryingJobs", s.retrying())
+            .withDetail("workers", s.workers())
+            .withDetail("busyWorkers", s.busyWorkers())
             .build();
     }
 }
