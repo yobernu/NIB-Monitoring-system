@@ -69,6 +69,19 @@ class HttpHardeningTest extends AbstractIntegrationTest {
     }
 
     @Test
+    @DisplayName("Node endpoints answer errors with the uniform JSON body (no empty 400/404)")
+    void nodeErrorsAreUniformJson() throws Exception {
+        var missing = mvc.perform(get("/api/servers/no-such-node").with(as("emeliya"))).andReturn().getResponse();
+        assertEquals(404, missing.getStatus());
+        assertEquals("NOT_FOUND", mapper.readTree(missing.getContentAsString()).get("code").asText());
+        assertEquals(404, statusOf(get("/api/servers/no-such-node/stats").with(as("emeliya"))));
+        var badStatus = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/servers/nib-t24-core01/status")
+            .with(as("emeliya")).contentType(org.springframework.http.MediaType.APPLICATION_JSON).content("{\"status\":\"BROKEN\"}")).andReturn().getResponse();
+        assertEquals(400, badStatus.getStatus());
+        assertTrue(mapper.readTree(badStatus.getContentAsString()).get("message").asText().contains("ONLINE, DEGRADED, OFFLINE"));
+    }
+
+    @Test
     void overlongSearchIsRejected() throws Exception {
         assertEquals(400, statusOf(get("/api/logs").param("search", "a".repeat(201)).with(as("emeliya"))));
     }

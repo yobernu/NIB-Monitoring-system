@@ -231,7 +231,7 @@ public class LogController {
         org.slf4j.LoggerFactory.getLogger("SECURITY_AUDIT").info(
             "LOGS_EXPORTED user={} rows={} truncated={} server={} level={} online={} businessOnly={} search={}",
             LogSanitizer.clean(authentication.getName()), written, truncated, LogSanitizer.clean(serverName), logLevel,
-            isOnline, businessOnly, LogSanitizer.clean(search));
+            isOnline, businessOnly, LogSanitizer.clean(search == null ? null : com.nibbank.monitor.util.PiiMasker.maskText(search)));
 
         return ResponseEntity.ok()
             .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"nib_monitor_logs.csv\"")

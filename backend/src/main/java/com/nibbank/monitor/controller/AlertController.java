@@ -30,6 +30,8 @@ public class AlertController {
 
     private static final Set<String> SORTABLE = Set.of("createdAt", "severity", "serverName", "acknowledged", "id");
 
+    private static final org.slf4j.Logger SECURITY_AUDIT = org.slf4j.LoggerFactory.getLogger("SECURITY_AUDIT");
+
     private final AlertingService alertingService;
 
     public AlertController(AlertingService alertingService) {
@@ -73,13 +75,16 @@ public class AlertController {
     @Operation(summary = "Acknowledge alert", description = "Marks an alert as acknowledged by the calling operator.")
     @PostMapping("/{id}/acknowledge")
     public ResponseEntity<AlertDTO> acknowledgeAlert(@PathVariable Long id, Authentication authentication) {
-        return ResponseEntity.ok(AlertDTO.from(alertingService.acknowledgeAlert(id, authentication.getName())));
+        AlertDTO acknowledged = AlertDTO.from(alertingService.acknowledgeAlert(id, authentication.getName()));
+        SECURITY_AUDIT.info("ALERT_ACKNOWLEDGED by={} alert={}", authentication.getName(), id);
+        return ResponseEntity.ok(acknowledged);
     }
 
     @Operation(summary = "Dispatch email notification", description = "Triggers an alert email notification through the configured bank SMTP gateway.")
     @PostMapping("/{id}/dispatch-email")
-    public ResponseEntity<Map<String, Object>> dispatchEmail(@PathVariable Long id) {
+    public ResponseEntity<Map<String, Object>> dispatchEmail(@PathVariable Long id, Authentication authentication) {
         AlertingService.DispatchResult result = alertingService.dispatchEmailNotification(id);
+        SECURITY_AUDIT.info("ALERT_EMAIL_DISPATCH by={} alert={} dispatched={}", authentication.getName(), id, result.dispatched());
         Map<String, Object> res = new HashMap<>();
         res.put("dispatched", result.dispatched());
         res.put("message", result.message());

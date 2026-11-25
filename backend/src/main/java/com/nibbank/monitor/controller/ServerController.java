@@ -44,9 +44,7 @@ public class ServerController {
     @Operation(summary = "Get server details by name", description = "Retrieves technical metadata, log format, environment, and heartbeat for a single banking node.")
     @GetMapping("/{name}")
     public ResponseEntity<ServerNode> getServerByName(@PathVariable String name) {
-        return serverNodeRepository.findByName(name)
-            .map(ResponseEntity::ok)
-            .orElse(ResponseEntity.notFound().build());
+        return ResponseEntity.ok(findNode(name));
     }
 
     @Operation(summary = "Override server health status", description = "Manual override by operators to toggle server status between ONLINE, DEGRADED, and OFFLINE.")
@@ -54,33 +52,30 @@ public class ServerController {
     @PreAuthorize("hasAuthority('SERVERS_MANAGE')")
     public ResponseEntity<ServerNode> updateServerStatus(
             @PathVariable String name,
-            @RequestBody Map<String, String> body) {
+            @RequestBody(required = false) Map<String, String> body,
+            org.springframework.security.core.Authentication authentication) {
 
-        String newStatus = body.get("status");
-        if (newStatus == null || (!newStatus.equals("ONLINE") && !newStatus.equals("DEGRADED") && !newStatus.equals("OFFLINE"))) {
-            return ResponseEntity.badRequest().build();
+        String newStatus = body == null ? null : body.get("status");
+        if (newStatus == null || !java.util.Set.of("ONLINE", "DEGRADED", "OFFLINE").contains(newStatus)) {
+            throw com.nibbank.monitor.exception.ApiException.badRequest("Field 'status' must be one of: ONLINE, DEGRADED, OFFLINE");
         }
-
-        return serverNodeRepository.findByName(name)
-            .map(server -> {
-                server.setStatus(newStatus);
-                server.setLastHeartbeat(LocalDateTime.now());
-                return ResponseEntity.ok(serverNodeRepository.save(server));
-            })
-            .orElse(ResponseEntity.notFound().build());
+        ServerNode server = findNode(name);
+        String previous = server.getStatus();
+        server.setStatus(newStatus);
+        server.setLastHeartbeat(LocalDateTime.now());
+        ServerNode saved = serverNodeRepository.save(server);
+        securityAudit.info("SERVER_STATUS_OVERRIDDEN by={} server={} {}->{}", authentication.getName(), saved.getName(), previous, newStatus);
+        return ResponseEntity.ok(saved);
     }
 
     @Operation(summary = "Server log count statistics", description = "Returns total log and error counters for a specific node.")
     @GetMapping("/{name}/stats")
     public ResponseEntity<Map<String, Object>> getServerStats(@PathVariable String name) {
-        return serverNodeRepository.findByName(name)
-            .map(server -> {
-                Map<String, Object> stats = new HashMap<>();
-                stats.put("server", server);
-                stats.put("totalLogs", server.getTotalLogCount() == null ? 0L : server.getTotalLogCount());
-                return ResponseEntity.ok(stats);
-            })
-            .orElse(ResponseEntity.notFound().build());
+        ServerNode server = findNode(name);
+        Map<String, Object> stats = new HashMap<>();
+        stats.put("server", server);
+        stats.put("totalLogs", server.getTotalLogCount() == null ? 0L : server.getTotalLogCount());
+        return ResponseEntity.ok(stats);
     }
 
     // ------------------------------------------------------------------ administration (ROLE_ADMIN)

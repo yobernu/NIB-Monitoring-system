@@ -294,7 +294,9 @@ public class IncidentController {
         String line = noteLine(authentication.getName(), note);
         incident.setInvestigationNotes(current.isEmpty() ? line : current + "\n" + line);
         incident.setUpdatedAt(LocalDateTime.now());
-        return ResponseEntity.ok(IncidentDTO.from(incidentRepository.save(incident)));
+        Incident saved = incidentRepository.save(incident);
+        audit.info("INCIDENT_NOTE_ADDED by={} id={} chars={}", LogSanitizer.clean(authentication.getName()), id, note.length());
+        return ResponseEntity.ok(IncidentDTO.from(saved));
     }
 
     // ------------------------------------------------------------------ helpers

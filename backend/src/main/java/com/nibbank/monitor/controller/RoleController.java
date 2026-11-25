@@ -67,7 +67,8 @@ public class RoleController {
     @Operation(summary = "Create custom RBAC role", description = "Creates a new dynamic role and attaches selected permissions.")
     @PostMapping
     @Transactional
-    public ResponseEntity<?> createRole(@Valid @RequestBody CreateRoleRequest request) {
+    public ResponseEntity<?> createRole(@Valid @RequestBody CreateRoleRequest request,
+                                        org.springframework.security.core.Authentication authentication) {
         String rawName = request.getName().trim().toUpperCase(java.util.Locale.ROOT);
         String roleName = rawName.startsWith("ROLE_") ? rawName : "ROLE_" + rawName;
         if (!roleName.matches("^ROLE_[A-Z0-9_]{2,45}$")) {
@@ -113,6 +114,8 @@ public class RoleController {
 
         role.setPermissions(resolvedPermissions);
         Role saved = roleRepository.saveAndFlush(role);
+        securityAudit.info("ROLE_CREATED by={} role={} permissions={}", authentication.getName(), saved.getName(),
+            new TreeSet<>(saved.getPermissions().stream().map(Permission::getName).toList()));
 
         Map<String, Object> response = new HashMap<>();
         response.put("id", saved.getId());
