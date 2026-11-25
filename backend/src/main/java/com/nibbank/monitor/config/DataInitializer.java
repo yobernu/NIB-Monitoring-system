@@ -219,6 +219,23 @@ public class DataInitializer implements CommandLineRunner {
             "CORE_BANKING", "STRUCTURED_TEXT", "Primary core banking ledger, account balances, and real-time transaction settlements");
         createNodeIfMissing("nib-ethswitch-gw01", "Nib EthSwitch IPS Gateway", "10.10.40.12", "PRODUCTION", "ONLINE",
             "PAYMENT_GATEWAY", "XML_BRACKETED", "National payment switch interoperability, P2P and instant interbank payments");
+        // Ingestion profiles of the RAD topology, applied only to nodes whose profile was never configured
+        seedProfile("nib-superapp-srv01", 1, false, "SUPERAPP", "*superapp*");
+        seedProfile("nib-wso2-esb01", 2, false, "WSO2_ESB", "*wso2*");
+        seedProfile("nib-ethswitch-gw01", 3, true, "ETHSWITCH", "*ethswitch*");
+        seedProfile("nib-t24-core01", 4, true, "T24_CORE", "*t24*");
+    }
+
+    private void seedProfile(String name, int order, boolean terminal, String channel, String patterns) {
+        serverNodeRepository.findByName(name).ifPresent(node -> {
+            if (node.getPipelineOrder() == null && node.getChannel() == null && node.getFileNamePatterns() == null) {
+                node.setPipelineOrder(order);
+                node.setTerminalHop(terminal);
+                node.setChannel(channel);
+                node.setFileNamePatterns(patterns);
+                serverNodeRepository.save(node);
+            }
+        });
     }
 
     private void createNodeIfMissing(String name, String displayName, String ip, String env,

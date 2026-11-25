@@ -46,7 +46,18 @@ public final class AuthRequests {
         @NotBlank(message = "Environment is required") String environment,
         @NotBlank(message = "Server type is required") String serverType,
         @NotBlank(message = "Log format is required") String logFormat,
-        @Size(max = 255, message = "Description must be at most 255 characters") String description) {
+        @Size(max = 255, message = "Description must be at most 255 characters") String description,
+        // ---- ingestion profile (optional) ----
+        @jakarta.validation.constraints.Min(value = 1, message = "pipelineOrder must be between 1 and 99")
+        @jakarta.validation.constraints.Max(value = 99, message = "pipelineOrder must be between 1 and 99") Integer pipelineOrder,
+        Boolean terminalHop,
+        @jakarta.validation.constraints.Pattern(regexp = "^[A-Z0-9_]{2,50}$",
+            message = "channel must be 2-50 upper-case letters, digits or '_'") String channel,
+        @Size(max = 255, message = "fileNamePatterns must be at most 255 characters") String fileNamePatterns,
+        @Size(max = 64, message = "timeZone must be at most 64 characters") String timeZone,
+        String minLevel,
+        @jakarta.validation.constraints.Min(value = 1, message = "expectedIntervalMinutes must be between 1 and 10080")
+        @jakarta.validation.constraints.Max(value = 10080, message = "expectedIntervalMinutes must be between 1 and 10080") Integer expectedIntervalMinutes) {
     }
 
     public record MetricsRequest(

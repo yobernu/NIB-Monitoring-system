@@ -107,6 +107,7 @@ public class ServerController {
             oneOf(request.environment(), ENVIRONMENTS, "environment"), "ONLINE",
             oneOf(request.serverType(), SERVER_TYPES, "serverType"), oneOf(request.logFormat(), LOG_FORMATS, "logFormat"),
             trimOrNull(request.description()));
+        applyProfile(node, request);
         ServerNode saved = serverNodeRepository.save(node);
         securityAudit.info("SERVER_CREATED by={} server={}", authentication.getName(), saved.getName());
         return ResponseEntity.status(org.springframework.http.HttpStatus.CREATED).body(saved);
@@ -127,6 +128,7 @@ public class ServerController {
         node.setServerType(oneOf(request.serverType(), SERVER_TYPES, "serverType"));
         node.setLogFormat(oneOf(request.logFormat(), LOG_FORMATS, "logFormat"));
         node.setDescription(trimOrNull(request.description()));
+        applyProfile(node, request);
         ServerNode saved = serverNodeRepository.save(node);
         securityAudit.info("SERVER_UPDATED by={} server={}", authentication.getName(), saved.getName());
         return ResponseEntity.ok(saved);
@@ -196,5 +198,52 @@ public class ServerController {
 
     private static String trimOrNull(String s) {
         return s == null || s.isBlank() ? null : s.trim();
+    }
+
+    /** One glob: letters, digits, '.', '_', '-', '*', '?', '[', ']' — no path separators, no '**', no braces. */
+    private static final java.util.regex.Pattern GLOB = java.util.regex.Pattern.compile("^[a-z0-9._\\-*?\\[\\]]{1,64}$");
+    private static final java.util.Set<String> MIN_LEVELS = java.util.Set.of("INFO", "WARN");
+
+    /** PUT semantics: the profile in the request replaces the stored one (absent fields clear it). */
+    private static void applyProfile(ServerNode node, com.nibbank.monitor.controller.dto.AuthRequests.ServerNodeRequest request) {
+        node.setPipelineOrder(request.pipelineOrder());
+        node.setTerminalHop(Boolean.TRUE.equals(request.terminalHop()));
+        node.setChannel(trimOrNull(request.channel()));
+        node.setFileNamePatterns(normaliseGlobs(request.fileNamePatterns()));
+        node.setTimeZone(validZone(request.timeZone()));
+        String minLevel = trimOrNull(request.minLevel());
+        node.setMinLevel(minLevel == null ? null : oneOf(minLevel, MIN_LEVELS, "minLevel"));
+        node.setExpectedIntervalMinutes(request.expectedIntervalMinutes());
+    }
+
+    static String normaliseGlobs(String raw) {
+        String value = trimOrNull(raw);
+        if (value == null) {
+            return null;
+        }
+        java.util.List<String> globs = java.util.Arrays.stream(value.toLowerCase(java.util.Locale.ROOT).split(","))
+            .map(String::trim).filter(s -> !s.isEmpty()).distinct().toList();
+        if (globs.size() > 5) {
+            throw com.nibbank.monitor.exception.ApiException.badRequest("fileNamePatterns allows at most 5 patterns");
+        }
+        for (String glob : globs) {
+            if (!GLOB.matcher(glob).matches() || glob.contains("**")) {
+                throw com.nibbank.monitor.exception.ApiException.badRequest("Invalid file-name pattern '" + com.nibbank.monitor.util.LogSanitizer.clean(glob)
+                    + "': use letters, digits, '.', '_', '-', '*', '?' and [..] only (no paths)");
+            }
+        }
+        return globs.isEmpty() ? null : String.join(",", globs);
+    }
+
+    private static String validZone(String raw) {
+        String zone = trimOrNull(raw);
+        if (zone == null) {
+            return null;
+        }
+        try {
+            return java.time.ZoneId.of(zone).getId();
+        } catch (java.time.DateTimeException e) {
+            throw com.nibbank.monitor.exception.ApiException.badRequest("timeZone must be an IANA zone id such as Africa/Addis_Ababa");
+        }
     }
 }

@@ -81,6 +81,18 @@ public class TransactionTrace {
     @Column(name = "failure_reason", length = 500)
     private String failureReason;
 
+    /** Last explicit response / status code seen for the transaction (ISO 8583, ISO 20022 or channel). */
+    @Column(name = "response_code", length = 20)
+    private String responseCode;
+
+    /** ISO 20022 reject reason (code and text) when the transaction was rejected. */
+    @Column(name = "reject_reason", length = 255)
+    private String rejectReason;
+
+    /** When ingestion last changed this trace (arrival time, used by the time-out rule). */
+    @Column(name = "updated_at")
+    private LocalDateTime updatedAt;
+
     @OneToMany(mappedBy = "trace", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
     @OrderBy("hopOrder ASC")
     private List<TransactionHop> hops = new ArrayList<>();
@@ -296,5 +308,11 @@ public class TransactionTrace {
     public LocalDateTime getCreatedAt() {
         return createdAt;
     }
-}
 
+    public String getResponseCode() { return responseCode; }
+    public void setResponseCode(String responseCode) { this.responseCode = responseCode; }
+    public String getRejectReason() { return rejectReason; }
+    public void setRejectReason(String rejectReason) { this.rejectReason = rejectReason; }
+    public LocalDateTime getUpdatedAt() { return updatedAt; }
+    public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
+}

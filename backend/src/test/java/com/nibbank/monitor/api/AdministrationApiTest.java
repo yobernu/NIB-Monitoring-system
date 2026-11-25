@@ -62,6 +62,57 @@ class AdministrationApiTest extends AbstractIntegrationTest {
     }
 
     @Test
+    @DisplayName("Ingestion profile: stored, validated (zone, globs, level, ranges) and replaced on PUT")
+    void ingestionProfile() throws Exception {
+        String name = "qa-prof-" + Long.toString(System.nanoTime(), 36);
+        Map<String, Object> body = node(name);
+        body.put("pipelineOrder", 5);
+        body.put("terminalHop", true);
+        body.put("channel", "TELEBIRR");
+        body.put("fileNamePatterns", "Telebirr-*.log, tb_??.txt");
+        body.put("timeZone", "Africa/Addis_Ababa");
+        body.put("minLevel", "info");
+        body.put("expectedIntervalMinutes", 30);
+        JsonNode created = body(call(post("/api/servers"), "tiruwork", body));
+        assertEquals(5, created.get("pipelineOrder").asInt());
+        assertTrue(created.get("terminalHop").asBoolean());
+        assertEquals("telebirr-*.log,tb_??.txt", created.get("fileNamePatterns").asText(), "normalised, lower case");
+        assertEquals("INFO", created.get("minLevel").asText());
+        assertEquals("MANUAL", created.get("statusSource").asText());
+
+        for (Map.Entry<String, Object> bad : List.of(Map.<String, Object>entry("timeZone", "Mars/Olympus"),
+                Map.<String, Object>entry("fileNamePatterns", "../etc/*.log"), Map.<String, Object>entry("fileNamePatterns", "**.log"),
+                Map.<String, Object>entry("fileNamePatterns", "a,b,c,d,e,f"), Map.<String, Object>entry("minLevel", "DEBUG"),
+                Map.<String, Object>entry("pipelineOrder", 0), Map.<String, Object>entry("expectedIntervalMinutes", 20000),
+                Map.<String, Object>entry("channel", "bad channel"))) {
+            Map<String, Object> invalid = node(name);
+            invalid.put(bad.getKey(), bad.getValue());
+            assertEquals(400, call(put("/api/servers/" + name), "tiruwork", invalid).getResponse().getStatus(), bad.toString());
+        }
+
+        JsonNode cleared = body(call(put("/api/servers/" + name), "tiruwork", node(name)));
+        assertTrue(cleared.get("pipelineOrder").isNull(), "PUT replaces the profile");
+        assertFalse(cleared.get("terminalHop").asBoolean());
+        assertTrue(cleared.get("timeZone").isNull());
+        call(delete("/api/servers/" + name), "tiruwork", null);
+    }
+
+    @Test
+    @DisplayName("The RAD topology nodes are seeded with their ingestion profiles")
+    void seededProfiles() throws Exception {
+        JsonNode servers = body(call(get("/api/servers"), "emeliya", null));
+        Map<String, JsonNode> byName = new HashMap<>();
+        servers.forEach(n -> byName.put(n.get("name").asText(), n));
+        assertEquals("*t24*", byName.get("nib-t24-core01").get("fileNamePatterns").asText());
+        assertTrue(byName.get("nib-t24-core01").get("terminalHop").asBoolean());
+        assertTrue(byName.get("nib-ethswitch-gw01").get("terminalHop").asBoolean());
+        assertFalse(byName.get("nib-superapp-srv01").get("terminalHop").asBoolean());
+        assertEquals("SUPERAPP", byName.get("nib-superapp-srv01").get("channel").asText());
+        assertEquals(1, byName.get("nib-superapp-srv01").get("pipelineOrder").asInt());
+        assertTrue(byName.get("nib-wso2-esb01").get("timeZone").isNull(), "zones are not invented");
+    }
+
+    @Test
     void serverValidation() throws Exception {
         Map<String, Object> badName = node("Bad Name!");
         assertEquals(400, call(post("/api/servers"), "tiruwork", badName).getResponse().getStatus());

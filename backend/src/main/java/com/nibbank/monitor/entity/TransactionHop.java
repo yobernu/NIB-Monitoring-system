@@ -50,6 +50,9 @@ public class TransactionHop {
     @Column(name = "error_message", length = 500)
     private String errorMessage;
 
+    @Column(name = "response_code", length = 20)
+    private String responseCode;
+
     public TransactionHop() {
     }
 
@@ -150,4 +153,7 @@ public class TransactionHop {
     public void setErrorMessage(String errorMessage) {
         this.errorMessage = errorMessage;
     }
+
+    public String getResponseCode() { return responseCode; }
+    public void setResponseCode(String responseCode) { this.responseCode = responseCode; }
 }

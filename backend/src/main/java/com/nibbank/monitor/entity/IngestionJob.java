@@ -23,11 +23,16 @@ public class IngestionJob {
 
     public enum Source { UPLOAD, WATCHER }
 
+    /**
+     * CLAIMING: row written, file being moved into processing/. QUEUED/RUNNING: waiting / ingesting.
+     * RETRYING: a transient database error; retried after {@code nextRetryAt}. Terminal: COMPLETED,
+     * FAILED (retryable by an operator), REJECTED (not ingested, see {@code reasonCode}), DUPLICATE.
+     */
     public enum Status {
-        QUEUED, RUNNING, COMPLETED, FAILED;
+        CLAIMING, QUEUED, RUNNING, RETRYING, COMPLETED, FAILED, REJECTED, DUPLICATE;
 
         public boolean isTerminal() {
-            return this == COMPLETED || this == FAILED;
+            return this == COMPLETED || this == FAILED || this == REJECTED || this == DUPLICATE;
         }
     }
 
@@ -48,16 +53,17 @@ public class IngestionJob {
     @Column(name = "file_name", nullable = false, length = 255)
     private String fileName;
 
-    @Column(name = "server_name", nullable = false, length = 100)
+    /** NULL until a watcher file is routed to a node (REJECTED UNKNOWN_NODE jobs stay NULL). */
+    @Column(name = "server_name", length = 100)
     private String serverName;
 
-    @Column(name = "log_format", nullable = false, length = 50)
+    @Column(name = "log_format", length = 50)
     private String logFormat;
 
     @Column(name = "is_online", nullable = false)
     private Boolean online = true;
 
-    @Column(name = "checksum_sha256", nullable = false, length = 64)
+    @Column(name = "checksum_sha256", length = 64)
     private String checksumSha256;
 
     /** Server-side copy being ingested (never derived from the client's file name). */
@@ -87,6 +93,52 @@ public class IngestionJob {
 
     @Column(name = "error_message", length = 500)
     private String errorMessage;
+
+    /** Machine-readable cause for REJECTED / FAILED jobs, e.g. UNKNOWN_NODE, FORMAT_MISMATCH. */
+    @Column(name = "reason_code", length = 40)
+    private String reasonCode;
+
+    @Column(nullable = false)
+    private Integer attempts = 0;
+
+    @Column(name = "next_retry_at")
+    private LocalDateTime nextRetryAt;
+
+    @Column(name = "duplicate_of_job_id")
+    private Long duplicateOfJobId;
+
+    /** This file continues the file of that job (growing log re-delivered); ingestion started at startOffset. */
+    @Column(name = "extends_job_id")
+    private Long extendsJobId;
+
+    @Column(name = "start_offset", nullable = false)
+    private Long startOffset = 0L;
+
+    /** Length and SHA-256 of the committed prefix of the file (on an entry boundary), for append detection. */
+    @Column(name = "prefix_length", nullable = false)
+    private Long prefixLength = 0L;
+
+    @Column(name = "prefix_sha256", length = 64)
+    private String prefixSha256;
+
+    /** Where the file was found, relative to its watch folder (never absolute). */
+    @Column(name = "source_path", length = 512)
+    private String sourcePath;
+
+    /** Server-side location of the archived file (processed/failed/rejected/duplicates); never exposed. */
+    @Column(name = "archive_path", length = 1024)
+    private String archivePath;
+
+    /** ERROR/CRITICAL entries older than the live window (summarised in one alert instead of one each). */
+    @Column(name = "historical_error_count", nullable = false)
+    private Long historicalErrorCount = 0L;
+
+    @Column(name = "redacted_count", nullable = false)
+    private Long redactedCount = 0L;
+
+    /** Entries stamped more than a few minutes in the future (usually a wrong node time zone). */
+    @Column(name = "future_dated_count", nullable = false)
+    private Long futureDatedCount = 0L;
 
     @Column(name = "created_by", length = 50)
     private String createdBy;
@@ -170,4 +222,31 @@ public class IngestionJob {
     public LocalDateTime getFinishedAt() { return finishedAt; }
     public void setFinishedAt(LocalDateTime finishedAt) { this.finishedAt = finishedAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }
+
+    public String getReasonCode() { return reasonCode; }
+    public void setReasonCode(String reasonCode) { this.reasonCode = reasonCode; }
+    public int getAttempts() { return attempts == null ? 0 : attempts; }
+    public void setAttempts(int attempts) { this.attempts = attempts; }
+    public LocalDateTime getNextRetryAt() { return nextRetryAt; }
+    public void setNextRetryAt(LocalDateTime nextRetryAt) { this.nextRetryAt = nextRetryAt; }
+    public Long getDuplicateOfJobId() { return duplicateOfJobId; }
+    public void setDuplicateOfJobId(Long duplicateOfJobId) { this.duplicateOfJobId = duplicateOfJobId; }
+    public Long getExtendsJobId() { return extendsJobId; }
+    public void setExtendsJobId(Long extendsJobId) { this.extendsJobId = extendsJobId; }
+    public long getStartOffset() { return startOffset == null ? 0 : startOffset; }
+    public void setStartOffset(long startOffset) { this.startOffset = startOffset; }
+    public long getPrefixLength() { return prefixLength == null ? 0 : prefixLength; }
+    public void setPrefixLength(long prefixLength) { this.prefixLength = prefixLength; }
+    public String getPrefixSha256() { return prefixSha256; }
+    public void setPrefixSha256(String prefixSha256) { this.prefixSha256 = prefixSha256; }
+    public String getSourcePath() { return sourcePath; }
+    public void setSourcePath(String sourcePath) { this.sourcePath = sourcePath; }
+    public String getArchivePath() { return archivePath; }
+    public void setArchivePath(String archivePath) { this.archivePath = archivePath; }
+    public long getHistoricalErrorCount() { return historicalErrorCount == null ? 0 : historicalErrorCount; }
+    public void setHistoricalErrorCount(long historicalErrorCount) { this.historicalErrorCount = historicalErrorCount; }
+    public long getRedactedCount() { return redactedCount == null ? 0 : redactedCount; }
+    public void setRedactedCount(long redactedCount) { this.redactedCount = redactedCount; }
+    public long getFutureDatedCount() { return futureDatedCount == null ? 0 : futureDatedCount; }
+    public void setFutureDatedCount(long futureDatedCount) { this.futureDatedCount = futureDatedCount; }
 }
