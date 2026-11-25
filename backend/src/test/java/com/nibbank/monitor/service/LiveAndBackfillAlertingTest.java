@@ -31,7 +31,7 @@ class LiveAndBackfillAlertingTest extends AbstractIntegrationTest {
 
     /** Runs a recovery pass with another clock, in a transaction as the scheduled bean does. */
     private int recover(ServerNodeRepository repo, Clock at) {
-        Integer n = tx.execute(s -> new NodeStatusService(repo, at, 30).recover());
+        Integer n = tx.execute(s -> new NodeStatusService(repo, at, 30, tx).recover());
         return n == null ? -1 : n;
     }
 

@@ -11,6 +11,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -37,6 +38,7 @@ public class TraceTimeoutService {
     private final RuleAlertPublisher alerts;
     private final Clock clock;
     private final int timeoutMinutes;
+    private TransactionTemplate tx;
 
     public TraceTimeoutService(TransactionTraceRepository traces, RuleAlertPublisher alerts, Clock clock,
                                @Value("${nib.transactions.timeout-minutes:15}") int timeoutMinutes) {
@@ -46,12 +48,18 @@ public class TraceTimeoutService {
         this.timeoutMinutes = timeoutMinutes;
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    void setTransactionTemplate(TransactionTemplate tx) {
+        this.tx = tx;
+    }
+
     @Scheduled(fixedDelayString = "${nib.transactions.timeout-check-ms:60000}",
                initialDelayString = "${nib.transactions.timeout-initial-delay-ms:45000}")
     public void scheduled() {
         try {
-            int n = markTimedOut();
-            if (n > 0) {
+            // explicit transaction: a call to this bean's own @Transactional method would bypass the proxy
+            Integer n = tx.execute(status -> markTimedOut());
+            if (n != null && n > 0) {
                 log.info("{} transaction(s) marked TIMED_OUT", n);
             }
         } catch (Exception e) {

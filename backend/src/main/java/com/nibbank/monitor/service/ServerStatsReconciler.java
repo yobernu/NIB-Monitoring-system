@@ -24,17 +24,21 @@ public class ServerStatsReconciler {
 
     private final LogEntryRepository logRepository;
     private final ServerNodeRepository serverRepository;
+    private final org.springframework.transaction.support.TransactionTemplate tx;
 
-    public ServerStatsReconciler(LogEntryRepository logRepository, ServerNodeRepository serverRepository) {
+    public ServerStatsReconciler(LogEntryRepository logRepository, ServerNodeRepository serverRepository,
+                                 org.springframework.transaction.support.TransactionTemplate tx) {
         this.logRepository = logRepository;
         this.serverRepository = serverRepository;
+        this.tx = tx;
     }
 
     @Scheduled(fixedDelayString = "${nib.stats.reconcile-interval-ms:600000}",
                initialDelayString = "${nib.stats.reconcile-initial-delay-ms:60000}")
     public void scheduledReconcile() {
         try {
-            reconcile();
+            // explicit transaction: a call to this bean's own @Transactional method would bypass the proxy
+            tx.execute(status -> reconcile());
         } catch (RuntimeException e) {
             log.warn("Server counter reconciliation failed: {}", e.getMessage());
         }

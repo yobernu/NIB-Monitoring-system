@@ -74,10 +74,22 @@ class MySqlCompatibilityTest {
     }
 
     @Test
-    @DisplayName("Flyway applied V1, V1.1, V2; FULLTEXT index, triggers and key blocks exist")
+    @DisplayName("Flyway applied V1 to V4; FULLTEXT index, triggers, key blocks and the ingestion columns exist")
     void schemaIsMigrated() {
         List<String> versions = jdbc.queryForList("SELECT version FROM flyway_schema_history WHERE success = 1 AND version IS NOT NULL ORDER BY installed_rank", String.class);
-        assertEquals(List.of("1", "1.1", "2"), versions);
+        assertEquals(List.of("1", "1.1", "2", "3", "4"), versions);
+        for (String[] column : new String[][] {
+                {"servers", "file_name_patterns"}, {"servers", "status_source"}, {"servers", "last_file_received_at"},
+                {"transaction_traces", "response_code"}, {"transaction_traces", "reject_reason"}, {"transaction_traces", "updated_at"},
+                {"transaction_hops", "response_code"}, {"ingestion_jobs", "reason_code"}, {"ingestion_jobs", "prefix_sha256"},
+                {"ingestion_jobs", "retry_of_job_id"}}) {
+            assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() "
+                + "AND table_name = ? AND column_name = ?", Integer.class, column[0], column[1]), column[0] + "." + column[1]);
+        }
+        for (String index : List.of("idx_tx_trace_status_updated", "idx_job_status_retry", "idx_job_server_status", "idx_job_retry_of", "idx_job_extends")) {
+            assertTrue(jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND index_name = ?",
+                Integer.class, index) > 0, index);
+        }
         assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() "
             + "AND index_name = 'ft_logs_message_service' AND index_type = 'FULLTEXT'", Integer.class));
         assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema = DATABASE() "
