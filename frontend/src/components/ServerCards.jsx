@@ -105,7 +105,7 @@ export default function ServerCards({ servers = [], selectedServer = null, onSel
                       {selected ? <Check className="w-5 h-5" aria-hidden="true" /> : <Server className="w-5 h-5" aria-hidden="true" />}
                     </span>
                     <div className="min-w-0">
-                      <h3 className="text-sm font-semibold text-fg font-mono truncate">{sName}</h3>
+                      <h2 className="text-sm font-semibold text-fg font-mono truncate">{sName}</h2>
                       <p className="text-xs text-muted truncate">{server.displayName || 'Banking node'}</p>
                     </div>
                   </div>

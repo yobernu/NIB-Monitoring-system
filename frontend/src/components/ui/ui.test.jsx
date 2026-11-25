@@ -1,7 +1,8 @@
+import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Button, IconButton, Switch, SegmentedControl, Tabs, Pagination, DropdownMenu, Field, Input, StatusBadge, LevelBadge, StatCard } from './index';
+import { Button, IconButton, Switch, SegmentedControl, Tabs, Pagination, DropdownMenu, Field, Input, StatusBadge, LevelBadge, StatCard, Table, TBody, TR, TD, THead, TH } from './index';
 import { Bell } from 'lucide-react';
 import Modal from '../Modal';
 import { getThemePreference, setThemePreference, getSidebarCollapsed, setSidebarCollapsed } from '../../state/preferences';
@@ -166,5 +167,57 @@ describe('Modal + DropdownMenu (Escape)', () => {
     await user.keyboard('{Escape}');
     expect(inner).toHaveBeenCalledTimes(1);
     expect(outer).not.toHaveBeenCalled();
+  });
+});
+
+describe('Modal focus trap', () => {
+  it('Tab and Shift+Tab wrap inside the dialog; focus returns to the trigger on close', async () => {
+    const user = userEvent.setup();
+    function Host() {
+      const [open, setOpen] = React.useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>Open dialog</button>
+          {open && (
+            <Modal title="Trap" onClose={() => setOpen(false)}>
+              <input aria-label="First field" />
+              <button type="button">Middle</button>
+              <button type="button" onClick={() => setOpen(false)}>Done</button>
+            </Modal>
+          )}
+        </>
+      );
+    }
+    render(<Host />);
+    const opener = screen.getByRole('button', { name: 'Open dialog' });
+    await user.click(opener);
+    const first = screen.getByLabelText('First field');
+    expect(first).toHaveFocus();
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
+    expect(screen.getByRole('button', { name: /close/i }).matches(':focus') || screen.getByRole('button', { name: 'Done' }).matches(':focus')).toBe(true);
+    const focusables = Array.from(screen.getByRole('dialog').querySelectorAll('button, input'));
+    focusables.at(-1).focus();
+    await user.tab();
+    expect(focusables[0]).toHaveFocus();
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    expect(opener).toHaveFocus();
+  });
+});
+
+describe('Table rows', () => {
+  it('interactive rows are focusable and activate with Enter and Space', async () => {
+    const user = userEvent.setup();
+    const onClick = vi.fn();
+    render(
+      <Table caption="Rows">
+        <THead><tr><TH>Name</TH></tr></THead>
+        <TBody><TR onClick={onClick} label="Open row one"><TD>one</TD></TR></TBody>
+      </Table>
+    );
+    const row = screen.getByRole('row', { name: 'Open row one' });
+    row.focus();
+    await user.keyboard('{Enter}');
+    await user.keyboard(' ');
+    expect(onClick).toHaveBeenCalledTimes(2);
   });
 });

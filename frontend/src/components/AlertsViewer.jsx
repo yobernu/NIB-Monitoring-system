@@ -332,7 +332,7 @@ export default function AlertsViewer({ alerts: initialAlerts = [], onAlertUpdate
                         {ruleLabel(alert.ruleKey)}
                       </Badge>
                     )}
-                    <h3 className="text-sm font-semibold text-fg break-words min-w-0">{alert.title}</h3>
+                    <h2 className="text-sm font-semibold text-fg break-words min-w-0">{alert.title}</h2>
                   </div>
                   {alert.description && (
                     <p className="mt-1.5 text-sm text-muted line-clamp-2 break-words">{alert.description}</p>
