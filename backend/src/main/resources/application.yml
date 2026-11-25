@@ -93,6 +93,9 @@ spring:
         default_batch_fetch_size: 100
 
 nib:
+  # Zone of stored timestamps; node log times are converted into it (default: the server's zone)
+  time:
+    zone: ${NIB_TIME_ZONE:}
   bootstrap:
     seed-demo-users: false
     seed-sample-logs: false

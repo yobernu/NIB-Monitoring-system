@@ -17,6 +17,16 @@ public final class ResponseCodeDictionary {
     public record CodeInfo(String code, String scheme, String meaning, String action) {
     }
 
+    /** What a response / status code says about the transaction. */
+    public enum Outcome { SUCCESS, FAILURE, PENDING, UNKNOWN }
+
+    private static final java.util.Set<String> SUCCESS_CODES = java.util.Set.of(
+        "00", "000", "0", "08", "10", "11", "16", "ACSC", "ACCC", "SUCCESS", "SUCCESSFUL", "SETTLED", "COMPLETED", "APPROVED");
+    private static final java.util.Set<String> PENDING_CODES = java.util.Set.of(
+        "ACSP", "ACCP", "ACTC", "ACWC", "PDNG", "RCVD", "PENDING", "PROCESSING", "IN_PROGRESS");
+    private static final java.util.Set<String> FAILURE_WORDS = java.util.Set.of(
+        "RJCT", "REJECTED", "FAILED", "FAILURE", "ERROR", "DECLINED", "TIMEOUT", "TIMED_OUT", "CANCELLED", "CANC");
+
     private static final Map<String, CodeInfo> CODES = new LinkedHashMap<>();
 
     private static void iso8583(String code, String meaning, String action) {
@@ -87,6 +97,35 @@ public final class ResponseCodeDictionary {
             return Optional.empty();
         }
         return Optional.ofNullable(CODES.get(code.trim().toUpperCase(Locale.ROOT)));
+    }
+
+    /**
+     * Outcome of an ISO 8583 response code (00/08/10/11/16 approved, any other two-digit code declined), an ISO 20022
+     * status (ACSC/ACCC settled, ACSP/ACCP/ACTC/PDNG pending, RJCT rejected; a reason code implies rejection), or a
+     * plain status word used by channel APIs. Unknown values are UNKNOWN, never guessed.
+     */
+    public static Outcome outcomeOf(String code) {
+        if (code == null || code.isBlank()) {
+            return Outcome.UNKNOWN;
+        }
+        String c = code.trim().toUpperCase(Locale.ROOT);
+        if (SUCCESS_CODES.contains(c)) {
+            return Outcome.SUCCESS;
+        }
+        if (PENDING_CODES.contains(c)) {
+            return Outcome.PENDING;
+        }
+        if (FAILURE_WORDS.contains(c)) {
+            return Outcome.FAILURE;
+        }
+        if (c.matches("\\d{2}")) {
+            return Outcome.FAILURE; // ISO 8583: everything that is not an approval is a decline
+        }
+        CodeInfo info = CODES.get(c);
+        if (info != null && info.scheme().startsWith("ISO 20022 reason")) {
+            return Outcome.FAILURE;
+        }
+        return Outcome.UNKNOWN;
     }
 
     /** Finds the first known code mentioned in free text ("explain code 51", "what is RJCT?"). */
