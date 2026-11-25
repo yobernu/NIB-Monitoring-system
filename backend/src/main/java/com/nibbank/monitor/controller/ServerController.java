@@ -62,6 +62,7 @@ public class ServerController {
         ServerNode server = findNode(name);
         String previous = server.getStatus();
         server.setStatus(newStatus);
+        server.setStatusSource("MANUAL"); // an operator's status is never changed automatically
         server.setLastHeartbeat(LocalDateTime.now());
         ServerNode saved = serverNodeRepository.save(server);
         securityAudit.info("SERVER_STATUS_OVERRIDDEN by={} server={} {}->{}", authentication.getName(), saved.getName(), previous, newStatus);

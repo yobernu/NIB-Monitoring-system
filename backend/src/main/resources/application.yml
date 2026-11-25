@@ -163,7 +163,13 @@ nib:
     alerts-days: ${NIB_RETENTION_ALERTS_DAYS:365}
     batch-size: 5000
     cron: "0 30 2 * * *"            # 02:30 server time
+  nodes:
+    # A node degraded automatically by a live CRITICAL entry returns to ONLINE after this quiet period; 0 = never
+    recovery-quiet-minutes: ${NIB_NODE_RECOVERY_QUIET_MINUTES:30}
   alerts:
+    # Entries newer than (arrival - this window - the node's expected delivery interval) are "live" and alert
+    # individually; older ones (back-filled files) are summarised once per ingestion job. 0 = every entry is live
+    live-window-minutes: ${NIB_ALERT_LIVE_WINDOW_MINUTES:15}
     rules:
       enabled: ${NIB_ALERT_RULES_ENABLED:true}
       interval-ms: 60000

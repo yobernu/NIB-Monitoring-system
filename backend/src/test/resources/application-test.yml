@@ -38,6 +38,9 @@ nib:
       # All MockMvc requests share one client IP; per-IP throttling is covered by LoginAttemptServiceTest
       max-attempts-per-ip: 100000
   alerts:
+    # Fixtures are dated 2026-10-01: treat every entry as live here; the live window itself is tested with
+    # explicit writers in IngestionPipelineTest
+    live-window-minutes: 0
     rules:
       # Tests call AlertRuleService.evaluate() explicitly; the scheduler stays off
       enabled: false

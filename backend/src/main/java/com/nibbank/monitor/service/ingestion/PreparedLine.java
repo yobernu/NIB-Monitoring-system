@@ -53,6 +53,10 @@ public final class PreparedLine {
         return receivedAt;
     }
 
+    public NodeContext node() {
+        return node;
+    }
+
     public LogEntry toEntity(boolean isOnline) {
         ParsedLogResult p = parsed;
         LogEntry e = new LogEntry();

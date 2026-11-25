@@ -18,7 +18,7 @@ class T24LogParserTest {
 
     private final T24LogParser parser = new T24LogParser();
     private final NodeContext t24 = new NodeContext("nib-t24-core01", "10.10.30.5", "STRUCTURED_TEXT",
-        ParserFixtures.ZONE, ParserFixtures.ZONE, "T24_CORE", null, 4, true);
+        ParserFixtures.ZONE, ParserFixtures.ZONE, "T24_CORE", null, 4, true, null);
 
     private ParsedLogResult parsed(String text) {
         ParseOutcome o = parser.parse(rec(text), t24);

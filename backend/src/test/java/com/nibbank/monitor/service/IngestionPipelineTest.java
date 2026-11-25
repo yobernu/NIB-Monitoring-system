@@ -6,7 +6,6 @@ import com.nibbank.monitor.entity.ServerNode;
 import com.nibbank.monitor.entity.TransactionTrace;
 import com.nibbank.monitor.repository.IngestionJobRepository;
 import com.nibbank.monitor.repository.ServerNodeRepository;
-import com.nibbank.monitor.repository.AlertEventRepository;
 import com.nibbank.monitor.repository.LogEntryRepository;
 import com.nibbank.monitor.service.ingestion.ChunkProgress;
 import com.nibbank.monitor.service.ingestion.IngestionChunkWriter;
@@ -50,15 +49,32 @@ class IngestionPipelineTest extends AbstractIntegrationTest {
     @Autowired Clock clock;
     @Autowired LogEntryRepository logEntries;
     @Autowired TransactionCorrelationService correlation;
-    @Autowired AlertEventRepository alerts;
+    @Autowired RuleAlertPublisher publisher;
 
     private static String line(int i, String level, String txId) {
         return String.format("2026-10-01 10:00:%02d.000 | %s | nib-superapp-srv01 | TransferService | %s | +2519110000%02d | 7000000000%02d | 10.00 | step %d",
             i % 60, level, txId, i % 100, i % 100, i);
     }
 
+    /** Same layout as {@link #line}, stamped now (arrival time): a live entry. */
+    private String liveLine(int i, String level, String txId) {
+        String ts = java.time.LocalDateTime.now(clock).minusSeconds(60 - i).format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS"));
+        return ts + line(i, level, txId).substring(23);
+    }
+
     private LogIngestionService pipeline(int chunkSize) {
         return new LogIngestionService(parsers, writer, nodes, clock, chunkSize);
+    }
+
+    /** Production semantics: a 15-minute live window (the test profile treats everything as live). */
+    private LogIngestionService withLiveWindow(int chunkSize) {
+        IngestionChunkWriter live = new IngestionChunkWriter(logEntries, correlation, publisher, nodes, jobs, clock, 15) {
+            @Override
+            public List<LogEntry> write(List<PreparedLine> lines, boolean isOnline, ChunkProgress progress) {
+                return tx.execute(s -> super.write(lines, isOnline, progress)); // what @Transactional does on the bean
+            }
+        };
+        return new LogIngestionService(parsers, live, nodes, clock, chunkSize);
     }
 
     private NodeContext node(String name) {
@@ -78,16 +94,16 @@ class IngestionPipelineTest extends AbstractIntegrationTest {
     }
 
     @Test
-    @DisplayName("Entries are written in chunks; progress (exact bytes), alerts and node counters are committed with them")
+    @DisplayName("Entries are written in chunks; progress (exact bytes), live alerts and node counters are committed with them")
     void chunkedWriteWithProgress() throws Exception {
         ServerNode before = nodes.findByName("nib-superapp-srv01").orElseThrow();
         long total0 = before.getTotalLogCount(), errors0 = before.getErrorLogCount();
         String content = String.join("\r\n",
-            line(1, "INFO", "TX-C-1"), line(2, "ERROR", "TX-C-1"), "   at System.Data.SqlClient.Execute()",
-            line(3, "INFO", "TX-C-2"), "", line(4, "CRITICAL", "TX-C-3"), line(5, "INFO", "TX-C-3"));
+            liveLine(1, "INFO", "TX-C-1"), liveLine(2, "ERROR", "TX-C-1"), "   at System.Data.SqlClient.Execute()",
+            liveLine(3, "INFO", "TX-C-2"), "", liveLine(4, "CRITICAL", "TX-C-3"), liveLine(5, "ERROR", "TX-C-3"));
         IngestionJob job = newJob();
 
-        LogIngestionService.Result r = pipeline(2).ingest(bytes(content), node("nib-superapp-srv01"), true, job.getId(), 0, 0);
+        LogIngestionService.Result r = withLiveWindow(2).ingest(bytes(content), node("nib-superapp-srv01"), true, job.getId(), 0, 0);
 
         assertEquals(7, r.linesRead());
         assertEquals(content.getBytes(StandardCharsets.UTF_8).length, r.processedBytes(), "CRLF bytes counted exactly");
@@ -98,18 +114,53 @@ class IngestionPipelineTest extends AbstractIntegrationTest {
         assertEquals(7, saved.getLinesRead());
         assertEquals(5, saved.getIngestedCount());
         assertEquals(r.processedBytes(), saved.getProcessedBytes());
+        assertEquals(0, saved.getHistoricalErrorCount());
 
         assertEquals(5, logRepo.count());
         assertEquals(3, traceRepo.count());
         LogEntry error = logRepo.findAll().stream().filter(e -> "step 2".equals(e.getMessage())).findFirst().orElseThrow();
         assertEquals("at System.Data.SqlClient.Execute()", error.getExceptionDetails(), "the stack frame stays with its entry");
-        assertEquals(2, alertRepo.count(), "one alert per ERROR/CRITICAL entry");
+        assertEquals(2, alertRepo.count(), "one alert per node, service and level while it is open (the 2nd ERROR is de-duplicated)");
+        assertTrue(alertRepo.findAll().stream().allMatch(a -> a.getRuleKey().startsWith("LOG:nib-superapp-srv01:TransferService:")));
         ServerNode after = nodes.findByName("nib-superapp-srv01").orElseThrow();
         assertEquals(total0 + 5, after.getTotalLogCount());
-        assertEquals(errors0 + 2, after.getErrorLogCount());
-        assertEquals("DEGRADED", after.getStatus(), "a CRITICAL entry degrades the node");
+        assertEquals(errors0 + 3, after.getErrorLogCount());
+        assertEquals("DEGRADED", after.getStatus(), "a live CRITICAL entry degrades an ONLINE node");
+        assertEquals("AUTO", after.getStatusSource());
         after.setStatus("ONLINE");
+        after.setStatusSource("MANUAL");
         nodes.save(after);
+    }
+
+    @Test
+    @DisplayName("Back-filled failures raise no per-entry alert and do not degrade the node; they are counted on the job")
+    void backfillIsCountedNotAlerted() throws Exception {
+        String content = String.join("\n", line(1, "ERROR", "TX-H-1"), line(2, "CRITICAL", "TX-H-2"), line(3, "INFO", "TX-H-3"));
+        IngestionJob job = newJob();
+        withLiveWindow(10).ingest(bytes(content), node("nib-superapp-srv01"), true, job.getId(), 0, 0);
+        assertEquals(0, alertRepo.count());
+        assertEquals(2, jobs.findById(job.getId()).orElseThrow().getHistoricalErrorCount());
+        assertEquals("ONLINE", nodes.findByName("nib-superapp-srv01").orElseThrow().getStatus());
+    }
+
+    @Test
+    @DisplayName("An operator's status is never overridden and a live success code at ERROR level is not a failure")
+    void manualStatusAndSuccessCodes() throws Exception {
+        ServerNode n = nodes.findByName("nib-superapp-srv01").orElseThrow();
+        n.setStatus("OFFLINE");
+        n.setStatusSource("MANUAL");
+        nodes.save(n);
+        try {
+            String okAtError = java.time.LocalDateTime.now(clock).format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSSS"))
+                + "|12|ERROR|Nib.Payments.P2P|P2P response\n{\"requestId\": \"FT26274ABC12\", \"resultCode\": \"ACSC\"}";
+            withLiveWindow(5).ingest(bytes(okAtError + "\n" + liveLine(2, "CRITICAL", "TX-M-1")), node("nib-superapp-srv01"), true, null, 0, 0);
+            assertEquals("OFFLINE", nodes.findByName("nib-superapp-srv01").orElseThrow().getStatus());
+            assertEquals(1, alertRepo.count(), "only the CRITICAL entry alerts; the ACSC entry is a success");
+        } finally {
+            n = nodes.findByName("nib-superapp-srv01").orElseThrow();
+            n.setStatus("ONLINE");
+            nodes.save(n);
+        }
     }
 
     @Test
@@ -150,7 +201,7 @@ class IngestionPipelineTest extends AbstractIntegrationTest {
     @Test
     @DisplayName("NFR-3.3: an entry the database rejects is skipped; the rest of its chunk is stored")
     void badLineIsIsolated() throws Exception {
-        IngestionChunkWriter refusing = new IngestionChunkWriter(logEntries, correlation, alerts, nodes, jobs) {
+        IngestionChunkWriter refusing = new IngestionChunkWriter(logEntries, correlation, publisher, nodes, jobs, clock, 15) {
             @Override
             public List<LogEntry> write(List<PreparedLine> lines, boolean isOnline, ChunkProgress progress) {
                 if (lines.stream().anyMatch(l -> "TX-BAD-1".equals(l.toEntity(isOnline).getTransactionId()))) {

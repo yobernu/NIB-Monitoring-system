@@ -18,16 +18,26 @@ public interface ServerNodeRepository extends JpaRepository<ServerNode, Long> {
     long countByStatus(String status);
 
     /**
-     * Atomic per-chunk counter increment (no read-modify-write, so concurrent writers cannot lose updates).
-     * A CRITICAL line marks the node DEGRADED; unknown node names update nothing.
+     * Atomic per-chunk counter increment (no read-modify-write, so concurrent writers cannot lose updates; unknown
+     * node names update nothing) and heartbeat. A live CRITICAL entry degrades the node only from ONLINE (a status set
+     * by an operator — DEGRADED or OFFLINE — is never overridden) and marks the change as AUTO, so it can recover
+     * by itself. {@code statusSource} is assigned before {@code status}: MySQL evaluates SET items left to right.
      */
     @Modifying(flushAutomatically = false, clearAutomatically = false)
     @Query("UPDATE ServerNode s SET s.totalLogCount = COALESCE(s.totalLogCount, 0) + :total, "
         + "s.errorLogCount = COALESCE(s.errorLogCount, 0) + :errors, s.lastHeartbeat = :now, s.updatedAt = :now, "
-        + "s.status = CASE WHEN :critical = true THEN 'DEGRADED' ELSE s.status END "
+        + "s.lastLiveCriticalAt = CASE WHEN :liveCritical = true THEN :now ELSE s.lastLiveCriticalAt END, "
+        + "s.statusSource = CASE WHEN :liveCritical = true AND s.status = 'ONLINE' THEN 'AUTO' ELSE s.statusSource END, "
+        + "s.status = CASE WHEN :liveCritical = true AND s.status = 'ONLINE' THEN 'DEGRADED' ELSE s.status END "
         + "WHERE s.name = :name")
     int recordIngestion(@Param("name") String name, @Param("total") long total, @Param("errors") long errors,
-                        @Param("critical") boolean critical, @Param("now") LocalDateTime now);
+                        @Param("liveCritical") boolean liveCritical, @Param("now") LocalDateTime now);
+
+    /** Nodes degraded automatically return to ONLINE after a quiet period without live CRITICAL entries. */
+    @Modifying
+    @Query("UPDATE ServerNode s SET s.status = 'ONLINE', s.updatedAt = :now WHERE s.status = 'DEGRADED' "
+        + "AND s.statusSource = 'AUTO' AND (s.lastLiveCriticalAt IS NULL OR s.lastLiveCriticalAt < :quietSince)")
+    int recoverAutoDegraded(@Param("quietSince") LocalDateTime quietSince, @Param("now") LocalDateTime now);
 
     /** Periodic reconciliation of the stored counters with the rows actually kept (after retention purges). */
     @Modifying

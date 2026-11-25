@@ -153,7 +153,7 @@ class PipeDelimitedParserTest {
     @Test
     @DisplayName("Offsets: a time stamp with an offset is converted into the application zone")
     void offsetTimestampIsConverted() {
-        NodeContext utcNode = new NodeContext("n", null, "PIPE_DELIMITED", ZoneId.of("UTC"), ParserFixtures.ZONE, null, null, null, false);
+        NodeContext utcNode = new NodeContext("n", null, "PIPE_DELIMITED", ZoneId.of("UTC"), ParserFixtures.ZONE, null, null, null, false, null);
         ParsedLogResult r = parser.parse(rec("2026-10-01 07:00:00 | INFO | srv | Svc | zone-less, node in UTC"), utcNode).result();
         assertEquals(LocalDateTime.of(2026, 10, 1, 10, 0), r.getTimestamp(), "UTC 07:00 = Addis Ababa 10:00");
     }

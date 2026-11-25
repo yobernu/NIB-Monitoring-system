@@ -1,11 +1,13 @@
 package com.nibbank.monitor.service.ingestion;
 
+import com.nibbank.monitor.entity.AlertSeverity;
 import com.nibbank.monitor.entity.IngestionJob;
 import com.nibbank.monitor.entity.IngestionJob.Source;
 import com.nibbank.monitor.entity.IngestionJob.Status;
 import com.nibbank.monitor.exception.ApiException;
 import com.nibbank.monitor.repository.IngestionJobRepository;
 import com.nibbank.monitor.service.LogIngestionService;
+import com.nibbank.monitor.service.RuleAlertPublisher;
 import com.nibbank.monitor.service.LogIngestionService.IngestionInterruptedException;
 import com.nibbank.monitor.service.parser.NodeContext;
 import com.nibbank.monitor.util.LogSanitizer;
@@ -69,6 +71,7 @@ public class IngestionJobService {
 
     private final IngestionJobRepository jobs;
     private final LogIngestionService ingestion;
+    private final RuleAlertPublisher alerts;
     private final Path spoolDir;
     private final int maxQueuedUploads;
     private final ThreadPoolExecutor executor;
@@ -76,11 +79,13 @@ public class IngestionJobService {
 
     public IngestionJobService(IngestionJobRepository jobs,
                                LogIngestionService ingestion,
+                               RuleAlertPublisher alerts,
                                @Value("${nib.ingestion.spool-dir:./data/spool}") String spoolDir,
                                @Value("${nib.ingestion.workers:1}") int workers,
                                @Value("${nib.ingestion.max-queued-uploads:20}") int maxQueuedUploads) {
         this.jobs = jobs;
         this.ingestion = ingestion;
+        this.alerts = alerts;
         this.spoolDir = Paths.get(spoolDir).toAbsolutePath().normalize();
         this.maxQueuedUploads = Math.max(1, maxQueuedUploads);
         int threads = Math.max(1, workers);
@@ -206,6 +211,7 @@ public class IngestionJobService {
                 ingestion.ingest(in, node, job.isOnline(), job.getId(), job.getLinesRead(), job.getProcessedBytes());
             }
             result = finish(jobId, Status.COMPLETED, null);
+            summariseBackfill(result);
             log.info("Ingestion job {} completed: {} stored, {} filtered, {} skipped, {} redacted ({} lines, {} bytes)", jobId,
                 result.getIngestedCount(), result.getFilteredCount(), result.getSkippedCount(), result.getRedactedCount(),
                 result.getLinesRead(), result.getProcessedBytes());
@@ -222,6 +228,19 @@ public class IngestionJobService {
         }
         cleanUp(result, source);
         return result;
+    }
+
+    /** Failures older than the live window raised no alerts while ingesting; one alert tells operators they exist. */
+    private void summariseBackfill(IngestionJob job) {
+        long n = job.getHistoricalErrorCount();
+        if (n == 0 || alerts == null) {
+            return;
+        }
+        alerts.raise("BACKFILL:" + job.getId(), AlertSeverity.MEDIUM, job.getServerName(), null, null,
+            "[Back-filled errors] " + n + " ERROR/CRITICAL entr" + (n == 1 ? "y" : "ies") + " in " + job.getFileName(),
+            "Ingestion job #" + job.getId() + " for " + job.getServerName() + " stored " + n + " ERROR/CRITICAL entr"
+                + (n == 1 ? "y" : "ies") + " older than the live alert window. They did not raise individual alerts; "
+                + "review them on the Logs page (node " + job.getServerName() + ", level ERROR or CRITICAL).");
     }
 
     private static void cleanUp(IngestionJob result, Path source) {

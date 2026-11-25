@@ -25,7 +25,7 @@ class EntryStreamTest {
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-10-01T09:00:00Z"), ZONE); // 12:00 local
 
     private static NodeContext node(String format, String minLevel) {
-        return new NodeContext("node-a", "10.0.0.1", format, ZONE, ZONE, "SUPERAPP", minLevel, 1, false);
+        return new NodeContext("node-a", "10.0.0.1", format, ZONE, ZONE, "SUPERAPP", minLevel, 1, false, null);
     }
 
     private record Run(EntryStream stream, List<PreparedLine> stored) {
