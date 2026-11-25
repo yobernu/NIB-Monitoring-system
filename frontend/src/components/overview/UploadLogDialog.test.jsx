@@ -76,7 +76,7 @@ describe('UploadLogDialog — asynchronous ingestion', () => {
     await tick();
     await waitFor(() => expect(screen.getByText('Ingestion complete')).toBeInTheDocument());
     expect(progress()).toHaveAttribute('aria-valuenow', '100');
-    expect(screen.getByText('1,250 log entries saved, 40 noise lines filtered, 3 lines could not be parsed.')).toBeInTheDocument();
+    expect(screen.getByText('1,250 log entries saved, 40 noise entries filtered, 3 entries could not be parsed.')).toBeInTheDocument();
     expect(screen.getByText('Filtered').nextElementSibling).toHaveTextContent('40');
     expect(screen.getByText('8 s')).toBeInTheDocument();
     expect(onUploaded).toHaveBeenCalledWith(expect.objectContaining({ id: 7, status: 'COMPLETED' }));

@@ -116,8 +116,18 @@ export const logsApi = {
 export const ingestionApi = {
   /** JobDTO: { id, source, fileName, serverName, status, progressPercent, linesRead, ingestedCount, skippedCount, errorMessage, ... } */
   getJob: (id) => api.get(`/ingestion/jobs/${seg(id)}`),
-  /** params: { page, size, status } → { jobs, currentPage, totalItems, totalPages } (newest first) */
+  /**
+   * params: { page, size, status ('FAILED,REJECTED'…), source ('UPLOAD' | 'WATCHER'), serverName ('_unrouted' = no node),
+   * from, to ('YYYY-MM-DD'), q (part of the file name) } → { jobs, currentPage, totalItems, totalPages } (newest first)
+   */
   listJobs: (params) => api.get('/ingestion/jobs', { params }),
+  /**
+   * Retries a failed or fixable rejected folder delivery as a new job (202 → JobDTO). `serverName` only for files that
+   * could not be attributed (job.nodeChoiceRequired). 409 codes: JOB_NOT_RETRYABLE, JOB_SUPERSEDED, RE_UPLOAD_REQUIRED, FILE_GONE.
+   */
+  retryJob: (id, serverName) => api.post(`/ingestion/jobs/${seg(id)}/retry`, null, { params: serverName ? { serverName } : {} }),
+  /** Watcher scans, disks, files waiting per node, pending / 24 h outcomes, silent nodes, workers. */
+  getStatus: () => api.get('/ingestion/status'),
 };
 
 /** Error code of a standard API error body, if any. */

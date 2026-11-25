@@ -6,7 +6,7 @@ import { logsApi, getErrorMessage, getErrorCode } from '../../api/client';
 import { useToast } from '../Toast';
 import { useIngestionJob } from '../ingestion/useIngestionJob';
 import { JobProgressBar, JobStatusBadge } from '../ingestion/JobStatus';
-import { JOB_STATUS, formatCount, formatDuration, isActiveJob, jobPercent } from '../ingestion/jobModel';
+import { JOB_STATUS, formatCount, formatDuration, isActiveJob, jobPercent, reasonLabel } from '../ingestion/jobModel';
 
 /** Node identifier as sent by GET /api/servers (`name`), with a legacy fallback. */
 export const nodeName = (server) => server?.name || server?.serverName || null;
@@ -28,17 +28,19 @@ function describeRejection(err) {
   return null;
 }
 
+const NOTICE_TONES = {
+  danger: 'border-danger/25 bg-danger-soft text-danger',
+  warning: 'border-warning/25 bg-warning-soft text-warning',
+  success: 'border-success/25 bg-success-soft text-success',
+};
+
 function Notice({ tone, title, children }) {
-  const danger = tone === 'danger';
-  const Icon = danger ? AlertTriangle : CheckCircle2;
+  const problem = tone === 'danger' || tone === 'warning';
+  const Icon = problem ? AlertTriangle : CheckCircle2;
   return (
     <div
-      role={danger ? 'alert' : 'status'}
-      className={
-        danger
-          ? 'flex gap-2 rounded-xl border border-danger/25 bg-danger-soft px-3.5 py-2.5 text-sm text-danger'
-          : 'flex gap-2 rounded-xl border border-success/25 bg-success-soft px-3.5 py-2.5 text-sm text-success'
-      }
+      role={problem ? 'alert' : 'status'}
+      className={`flex gap-2 rounded-xl border px-3.5 py-2.5 text-sm ${NOTICE_TONES[tone] || NOTICE_TONES.success}`}
     >
       <Icon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
       <div className="min-w-0">
@@ -94,11 +96,11 @@ function UploadJobProgress({ initialJob, onFinished }) {
           <dd className="tabular font-medium text-fg">{formatCount(job.ingestedCount)}</dd>
         </div>
         <div>
-          <dt className="text-xs text-muted" title="Infrastructure noise (ORM chatter, stack frames) dropped on purpose">Filtered</dt>
+          <dt className="text-xs text-muted" title="Framework chatter and entries below the node's minimum level, dropped on purpose">Filtered</dt>
           <dd className="tabular font-medium text-fg">{formatCount(job.filteredCount)}</dd>
         </div>
         <div>
-          <dt className="text-xs text-muted" title="Lines that could not be parsed or stored">Skipped</dt>
+          <dt className="text-xs text-muted" title="Entries that could not be parsed or stored">Skipped</dt>
           <dd className="tabular font-medium text-fg">{formatCount(job.skippedCount)}</dd>
         </div>
         <div>
@@ -111,14 +113,21 @@ function UploadJobProgress({ initialJob, onFinished }) {
         <Notice tone="success" title="Ingestion complete">
           {[
             `${formatCount(job.ingestedCount)} log entries saved`,
-            Number(job.filteredCount) > 0 ? `${formatCount(job.filteredCount)} noise lines filtered` : null,
-            Number(job.skippedCount) > 0 ? `${formatCount(job.skippedCount)} lines could not be parsed` : null,
+            Number(job.filteredCount) > 0 ? `${formatCount(job.filteredCount)} noise entries filtered` : null,
+            Number(job.skippedCount) > 0 ? `${formatCount(job.skippedCount)} entries could not be parsed` : null,
+            Number(job.redactedCount) > 0 ? `secrets removed from ${formatCount(job.redactedCount)} entries` : null,
+            Number(job.historicalErrorCount) > 0 ? `${formatCount(job.historicalErrorCount)} older errors summarised in one alert` : null,
           ].filter(Boolean).join(', ') + '.'}
         </Notice>
       )}
       {status === JOB_STATUS.FAILED && (
         <Notice tone="danger" title="Ingestion failed">
           {job.errorMessage || 'The server could not ingest this file.'}
+        </Notice>
+      )}
+      {status === JOB_STATUS.REJECTED && (
+        <Notice tone="warning" title={`Not ingested: ${reasonLabel(job.reasonCode) || 'file refused'}`}>
+          {job.errorMessage || 'The server refused this file; nothing was stored.'}
         </Notice>
       )}
       {active && error && <p className="text-xs text-danger">{error}</p>}

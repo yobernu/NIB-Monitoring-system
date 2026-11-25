@@ -5,7 +5,8 @@ import TransactionLedger from './TransactionLedger';
 import TransactionModal from './TransactionModal';
 import { transactionsApi } from '../api/client';
 
-vi.mock('../api/client', () => ({
+vi.mock('../api/client', async (importOriginal) => ({
+  ...(await importOriginal()),
   transactionsApi: {
     getTransactions: vi.fn(),
     getStats: vi.fn(),
@@ -103,11 +104,23 @@ describe('TransactionLedger (FR-2.3)', () => {
     expect(await screen.findByText(/no transactions found/i)).toBeInTheDocument();
   });
 
-  it('survives a backend failure without crashing', async () => {
-    transactionsApi.getTransactions.mockRejectedValue(new Error('500'));
+  it('says honestly that loading failed (not "no transactions") and offers a retry', async () => {
+    transactionsApi.getTransactions.mockRejectedValueOnce({ response: { status: 500, data: { message: 'Database unavailable' } } });
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    const user = userEvent.setup();
     render(<TransactionLedger onSelectTx={vi.fn()} onViewLogs={vi.fn()} />);
-    expect(await screen.findByText(/no transactions found/i)).toBeInTheDocument();
+    expect(await screen.findByText('Transactions could not be loaded')).toBeInTheDocument();
+    expect(screen.getByText('Database unavailable')).toBeInTheDocument();
+    expect(screen.queryByText(/no transactions found/i)).toBeNull();
+    await user.click(screen.getByRole('button', { name: /retry/i }));
+    expect(await screen.findByText('TX-NIB-10001')).toBeInTheDocument();
+  });
+
+  it('shows TIMED_OUT transactions and their response code', async () => {
+    transactionsApi.getTransactions.mockResolvedValue(page([{ ...txOk, id: 9, transactionId: 'FT26274ABC12', status: 'TIMED_OUT', responseCode: 'PDNG' }]));
+    render(<TransactionLedger onSelectTx={vi.fn()} onViewLogs={vi.fn()} />);
+    expect(await screen.findByText('TIMED OUT')).toBeInTheDocument();
+    expect(screen.getByText('PDNG')).toBeInTheDocument();
   });
 });
 

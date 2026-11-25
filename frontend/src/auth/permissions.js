@@ -39,6 +39,7 @@ export function visibleTabs(user) {
   }
   if (isAdmin(user)) tabs.push('users');
   if (hasPermission(user, PERMISSIONS.ALERTS_MANAGE)) tabs.push('alerts', 'incidents');
+  if (hasPermission(user, PERMISSIONS.SERVERS_MANAGE)) tabs.push('ingestion');
   if (hasPermission(user, PERMISSIONS.PII_DECRYPT)) tabs.push('audit');
   return tabs;
 }

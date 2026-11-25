@@ -83,7 +83,10 @@ export default function TransactionModal({ trace, onClose, onViewCorrelatedLogs 
       <section aria-label="Summary" className="rounded-2xl border border-line bg-surface-2 p-4">
         <div className="flex flex-wrap items-center gap-2 mb-4">
           <StatusBadge status={trace.status} />
-          {trace.executionStatus && <Badge tone="neutral" className="font-mono">{trace.executionStatus}</Badge>}
+          {trace.executionStatus && <Badge tone="neutral" className="font-mono" title="ISO 20022 transaction status">{trace.executionStatus}</Badge>}
+          {trace.responseCode && trace.responseCode !== trace.executionStatus && (
+            <Badge tone="neutral" className="font-mono" title="Response code">{trace.responseCode}</Badge>
+          )}
           <span className="text-sm text-muted">{hops.length} hops</span>
         </div>
         <dl className="grid grid-cols-2 gap-x-6 gap-y-3">
@@ -116,6 +119,18 @@ export default function TransactionModal({ trace, onClose, onViewCorrelatedLogs 
             {trace.failureReason}
           </p>
         )}
+        {trace.rejectReason && trace.rejectReason !== trace.failureReason && (
+          <p role="note" className="mt-3 rounded-xl border border-line bg-surface p-3 text-sm text-fg">
+            <span className="font-semibold">Reject reason: </span>
+            {trace.rejectReason}
+          </p>
+        )}
+        {trace.status === 'TIMED_OUT' && (
+          <p role="note" className="mt-4 rounded-xl border border-warning/25 bg-warning-soft p-3 text-sm text-warning">
+            <span className="font-semibold">Timed out: </span>
+            {trace.failureReason || 'No final status arrived in time.'} It returns to “in progress” if more hops arrive.
+          </p>
+        )}
       </section>
 
       {/* Hop timeline */}
@@ -144,6 +159,7 @@ export default function TransactionModal({ trace, onClose, onViewCorrelatedLogs 
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono text-sm font-medium text-fg">{hop.serverName}</span>
                       <StatusBadge status={hop.status} />
+                      {hop.responseCode && <Badge tone="neutral" className="font-mono" title="Response code">{hop.responseCode}</Badge>}
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
                       <span>{dash(hop.serviceName)}</span>

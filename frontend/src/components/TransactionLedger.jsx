@@ -32,6 +32,7 @@ const STATUS_OPTIONS = [
   { value: 'SUCCESS', label: 'Successful' },
   { value: 'FAILED', label: 'Failed' },
   { value: 'IN_PROGRESS', label: 'In progress' },
+  { value: 'TIMED_OUT', label: 'Timed out' },
 ];
 
 export function formatAmount(amount, currency) {
@@ -247,8 +248,8 @@ export default function TransactionLedger({ onSelectTx, onViewLogs }) {
                   </TD>
                   <TD className="whitespace-nowrap">
                     <StatusBadge status={tx.status} />
-                    {tx.executionStatus && tx.executionStatus !== tx.status && (
-                      <span className="ml-1.5 text-xs font-mono text-muted">{tx.executionStatus}</span>
+                    {(tx.responseCode || tx.executionStatus) && (tx.responseCode || tx.executionStatus) !== tx.status && (
+                      <span className="ml-1.5 text-xs font-mono text-muted" title="Response / status code">{tx.responseCode || tx.executionStatus}</span>
                     )}
                   </TD>
                   <TD align="right" className="whitespace-nowrap tabular font-medium">{formatAmount(tx.amount, tx.currency)}</TD>

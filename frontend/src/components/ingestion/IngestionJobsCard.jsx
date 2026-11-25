@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FileStack, RefreshCw } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { ingestionApi, getErrorMessage } from '../../api/client';
 import { useVisiblePolling } from '../../state/TelemetryProvider';
 import { formatRelativeTime } from '../servers/NodeMetrics';
 import { Badge, Card, CardHeader, EmptyState, IconButton, Skeleton, Table, TBody, TD, TH, THead, TR, ErrorState, StaleDataNotice } from '../ui';
 import { JobProgressBar, JobStatusBadge } from './JobStatus';
-import { JOB_SOURCE_LABELS, JOB_STATUS, formatBytes, formatCount, isActiveJob, jobPercent } from './jobModel';
+import { JOB_SOURCE_LABELS, JOB_STATUS, formatBytes, formatCount, isActiveJob, jobPercent, reasonLabel } from './jobModel';
 
 export const JOBS_LIMIT = 10;
 /** Refresh cadence while at least one job is queued or running (no polling otherwise). */
@@ -78,7 +79,10 @@ export default function IngestionJobsCard({ refreshKey = 0, trackJobId = null, o
           description={hasActive ? 'Uploads and watched files · updating live' : 'Uploads and watched files'}
           icon={FileStack}
           actions={
-            <IconButton icon={RefreshCw} label="Refresh ingestion jobs" variant="secondary" size="sm" onClick={() => load(false)} disabled={loading} />
+            <div className="flex items-center gap-2">
+              <Link to="/ingestion" className="text-sm font-medium text-primary hover:underline">View all</Link>
+              <IconButton icon={RefreshCw} label="Refresh ingestion jobs" variant="secondary" size="sm" onClick={() => load(false)} disabled={loading} />
+            </div>
           }
         />
       </div>
@@ -151,12 +155,15 @@ export default function IngestionJobsCard({ refreshKey = 0, trackJobId = null, o
                     {status === JOB_STATUS.FAILED && job.errorMessage && (
                       <span className="block max-w-[16rem] truncate text-xs text-danger" title={job.errorMessage}>{job.errorMessage}</span>
                     )}
+                    {status === JOB_STATUS.REJECTED && (
+                      <span className="block max-w-[16rem] truncate text-xs text-warning" title={job.errorMessage || ''}>{reasonLabel(job.reasonCode)}</span>
+                    )}
                   </div>
                 </TD>
                 <TD
                   align="right"
                   className="tabular whitespace-nowrap"
-                  title={`${formatCount(job.ingestedCount)} stored, ${formatCount(job.filteredCount)} noise filtered, ${formatCount(job.skippedCount)} unparseable`}
+                  title={`${formatCount(job.ingestedCount)} entries stored, ${formatCount(job.filteredCount)} filtered, ${formatCount(job.skippedCount)} unreadable`}
                 >
                   {formatCount(job.ingestedCount)} <span className="text-muted">/ {formatCount(job.skippedCount)}</span>
                 </TD>

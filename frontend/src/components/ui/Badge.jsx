@@ -33,7 +33,7 @@ const LEVEL_TONES = { INFO: 'info', WARN: 'warning', ERROR: 'danger', CRITICAL: 
 const SEVERITY_TONES = { LOW: 'neutral', MEDIUM: 'warning', HIGH: 'danger', CRITICAL: 'critical' };
 const STATUS_TONES = {
   ONLINE: 'success', DEGRADED: 'warning', OFFLINE: 'danger',
-  SUCCESS: 'success', FAILED: 'danger', IN_PROGRESS: 'info',
+  SUCCESS: 'success', FAILED: 'danger', IN_PROGRESS: 'info', TIMED_OUT: 'warning', PENDING: 'info',
   ACTIVE: 'success', DISABLED: 'neutral',
 };
 
@@ -54,7 +54,7 @@ export function StatusBadge({ status, label }) {
   const value = (status || 'OFFLINE').toUpperCase();
   return (
     <Badge tone={STATUS_TONES[value] || 'neutral'} dot>
-      {label || value.replace('_', ' ')}
+      {label || value.replace(/_/g, ' ')}
     </Badge>
   );
 }

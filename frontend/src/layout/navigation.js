@@ -1,4 +1,4 @@
-import { LayoutDashboard, ArrowLeftRight, ScrollText, Server, BellRing, Siren, Users, FileLock2 } from 'lucide-react';
+import { LayoutDashboard, ArrowLeftRight, ScrollText, Server, BellRing, Siren, Users, FileLock2, FolderInput } from 'lucide-react';
 
 /** Route path for each tab id produced by auth/permissions.visibleTabs(). */
 export const TAB_PATHS = Object.freeze({
@@ -8,6 +8,7 @@ export const TAB_PATHS = Object.freeze({
   servers: '/servers',
   alerts: '/alerts',
   incidents: '/incidents',
+  ingestion: '/ingestion',
   users: '/users',
   audit: '/audit',
 });
@@ -19,6 +20,7 @@ export const TAB_TITLES = Object.freeze({
   servers: 'Servers',
   alerts: 'Alerts',
   incidents: 'Incidents',
+  ingestion: 'Ingestion',
   users: 'Users & Roles',
   audit: 'PII audit log',
 });
@@ -41,6 +43,7 @@ export const NAV_GROUPS = Object.freeze([
     items: [
       { tab: 'alerts', label: 'Alerts', icon: BellRing, badgeKey: 'alerts' },
       { tab: 'incidents', label: 'Incidents', icon: Siren },
+      { tab: 'ingestion', label: 'Ingestion', icon: FolderInput },
     ],
   },
   {

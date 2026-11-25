@@ -68,6 +68,7 @@ describe('ServerFormModal — register', () => {
     if (v.name) await user.type(screen.getByLabelText(/node name/i), v.name);
     if (v.display) await user.type(screen.getByLabelText(/display name/i), v.display);
     if (v.ip) await user.type(screen.getByLabelText(/ip address or hostname/i), v.ip);
+    await user.selectOptions(screen.getByLabelText(/^log format/i), v.format || 'PIPE_DELIMITED');
   };
 
   it('validates the node name and address client-side without calling the API', async () => {
@@ -89,13 +90,14 @@ describe('ServerFormModal — register', () => {
     await fill(user);
     await user.selectOptions(screen.getByLabelText('Environment'), 'DR');
     await user.selectOptions(screen.getByLabelText('Server type'), 'PAYMENT_GATEWAY');
-    await user.selectOptions(screen.getByLabelText('Log format'), 'XML_BRACKETED');
+    await user.selectOptions(screen.getByLabelText(/^log format/i), 'XML_BRACKETED');
     await user.type(screen.getByLabelText('Description'), 'Card switch');
     await user.click(screen.getByRole('button', { name: 'Register server' }));
 
     await waitFor(() => expect(serversApi.createServer).toHaveBeenCalledWith({
       name: 'nib-cards-srv01', displayName: 'Nib Cards Gateway', ipAddress: '10.10.50.5',
       environment: 'DR', serverType: 'PAYMENT_GATEWAY', logFormat: 'XML_BRACKETED', description: 'Card switch',
+      fileNamePatterns: null, timeZone: null, minLevel: null, expectedIntervalMinutes: null, pipelineOrder: null, terminalHop: false, channel: null,
     }));
     expect(onSaved).toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
@@ -128,7 +130,7 @@ describe('ServerFormModal — edit', () => {
     serverType: 'ESB_MIDDLEWARE', logFormat: 'XML_BRACKETED', description: 'ESB',
   };
 
-  it('prefills the form, keeps the name read-only and sends the editable fields only', async () => {
+  it('prefills the form, keeps the name read-only and sends the editable fields and the whole profile', async () => {
     serversApi.updateServer.mockResolvedValue({ data: {} });
     const user = userEvent.setup();
     renderWithProviders(<ServerFormModal server={server} onClose={vi.fn()} onSaved={vi.fn()} />);
@@ -142,6 +144,7 @@ describe('ServerFormModal — edit', () => {
     await waitFor(() => expect(serversApi.updateServer).toHaveBeenCalledWith('nib-wso2-esb01', {
       displayName: 'WSO2 Enterprise Bus', ipAddress: '10.10.20.15', environment: 'PRODUCTION',
       serverType: 'ESB_MIDDLEWARE', logFormat: 'XML_BRACKETED', description: 'ESB',
+      fileNamePatterns: null, timeZone: null, minLevel: null, expectedIntervalMinutes: null, pipelineOrder: null, terminalHop: false, channel: null,
     }));
   });
 });

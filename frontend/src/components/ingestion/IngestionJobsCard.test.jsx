@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
 import IngestionJobsCard, { JOBS_POLL_INTERVAL_MS } from './IngestionJobsCard';
 import { ingestionApi } from '../../api/client';
 import { renderWithProviders, PERSONAS } from '../../test/utils';
@@ -36,7 +37,7 @@ describe('IngestionJobsCard', () => {
       job({ id: 3, source: 'WATCHER', fileName: 'wso2carbon.log', serverName: 'nib-wso2-esb01', status: 'FAILED', errorMessage: 'Unreadable file', ingestedCount: 0, skippedCount: 0, createdBy: null }),
       job(),
     ]));
-    renderWithProviders(<IngestionJobsCard />, { user: PERSONAS.operator });
+    renderWithProviders(<MemoryRouter><IngestionJobsCard /></MemoryRouter>, { user: PERSONAS.operator });
 
     expect(await screen.findByText('wso2carbon.log')).toBeInTheDocument();
     expect(ingestionApi.listJobs).toHaveBeenCalledWith({ page: 0, size: 10 });
@@ -55,7 +56,7 @@ describe('IngestionJobsCard', () => {
 
   it('shows an empty state and does not poll when nothing is active', async () => {
     ingestionApi.listJobs.mockResolvedValue(page([]));
-    renderWithProviders(<IngestionJobsCard />);
+    renderWithProviders(<MemoryRouter><IngestionJobsCard /></MemoryRouter>);
     expect(await screen.findByText('No ingestion jobs yet')).toBeInTheDocument();
     await tick(JOBS_POLL_INTERVAL_MS * 5);
     expect(ingestionApi.listJobs).toHaveBeenCalledTimes(1);
@@ -67,7 +68,7 @@ describe('IngestionJobsCard', () => {
       .mockResolvedValueOnce(page([job({ id: 9, status: 'QUEUED', progressPercent: 0, finishedAt: null })]))
       .mockResolvedValueOnce(page([job({ id: 9, status: 'RUNNING', progressPercent: 55, finishedAt: null })]))
       .mockResolvedValue(page([job({ id: 9, status: 'COMPLETED' })]));
-    renderWithProviders(<IngestionJobsCard onJobFinished={onJobFinished} />);
+    renderWithProviders(<MemoryRouter><IngestionJobsCard onJobFinished={onJobFinished} /></MemoryRouter>);
 
     expect(await screen.findByText('Queued')).toBeInTheDocument();
     expect(screen.getByText(/updating live/i)).toBeInTheDocument();
@@ -89,7 +90,7 @@ describe('IngestionJobsCard', () => {
   it('a tracked upload that already finished before the first load still triggers onJobFinished', async () => {
     const onJobFinished = vi.fn();
     ingestionApi.listJobs.mockResolvedValue(page([job({ id: 42, status: 'COMPLETED' }), job({ id: 41, status: 'COMPLETED' })]));
-    renderWithProviders(<IngestionJobsCard refreshKey={1} trackJobId={42} onJobFinished={onJobFinished} />);
+    renderWithProviders(<MemoryRouter><IngestionJobsCard refreshKey={1} trackJobId={42} onJobFinished={onJobFinished} /></MemoryRouter>);
     await waitFor(() => expect(onJobFinished).toHaveBeenCalledTimes(1));
     expect(onJobFinished).toHaveBeenCalledWith(expect.objectContaining({ id: 42 }));
   });
@@ -97,11 +98,11 @@ describe('IngestionJobsCard', () => {
   it('reloads when refreshKey changes and on the refresh button', async () => {
     ingestionApi.listJobs.mockResolvedValue(page([job()]));
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    const { rerender } = renderWithProviders(<IngestionJobsCard refreshKey={0} />);
+    const { rerender } = renderWithProviders(<MemoryRouter><IngestionJobsCard refreshKey={0} /></MemoryRouter>);
     await screen.findByText('superapp.log');
     expect(ingestionApi.listJobs).toHaveBeenCalledTimes(1);
 
-    rerender(<IngestionJobsCard refreshKey={1} />);
+    rerender(<MemoryRouter><IngestionJobsCard refreshKey={1} /></MemoryRouter>);
     await waitFor(() => expect(ingestionApi.listJobs).toHaveBeenCalledTimes(2));
 
     await user.click(screen.getByRole('button', { name: 'Refresh ingestion jobs' }));
@@ -110,7 +111,7 @@ describe('IngestionJobsCard', () => {
 
   it('surfaces a load error', async () => {
     ingestionApi.listJobs.mockRejectedValue({ response: { status: 500, data: { message: 'Internal error' } } });
-    renderWithProviders(<IngestionJobsCard />);
+    renderWithProviders(<MemoryRouter><IngestionJobsCard /></MemoryRouter>);
     expect(await screen.findByRole('alert')).toHaveTextContent('Internal error');
   });
 });

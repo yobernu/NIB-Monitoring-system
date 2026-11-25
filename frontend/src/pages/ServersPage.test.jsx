@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
 import ServersPage from './ServersPage';
 import { logsApi, serversApi, ingestionApi } from '../api/client';
 import { renderWithProviders, PERSONAS } from '../test/utils';
@@ -34,7 +35,7 @@ const servers = [
   { name: 'nib-wso2-esb01', ipAddress: '10.10.20.15', status: 'DEGRADED', logFormat: 'XML_BRACKETED', totalLogCount: 200, errorLogCount: 20 },
 ];
 
-const render = (persona = PERSONAS.operator) => renderWithProviders(<ServersPage />, { user: persona });
+const render = (persona = PERSONAS.operator) => renderWithProviders(<MemoryRouter><ServersPage /></MemoryRouter>, { user: persona });
 const lastLogParams = () => logsApi.getLogs.mock.calls.at(-1)[0];
 
 beforeEach(() => {
@@ -130,6 +131,7 @@ describe('ServersPage — node administration', () => {
     await user.type(within(dialog).getByLabelText(/node name/i), 'nib-cards-srv01');
     await user.type(within(dialog).getByLabelText(/display name/i), 'Cards');
     await user.type(within(dialog).getByLabelText(/ip address or hostname/i), '10.10.50.5');
+    await user.selectOptions(within(dialog).getByLabelText(/^log format/i), 'STRUCTURED_TEXT');
     await user.click(within(dialog).getByRole('button', { name: 'Register server' }));
     await waitFor(() => expect(serversApi.createServer).toHaveBeenCalled());
     expect(telemetry.value.loadServers).toHaveBeenCalled();
