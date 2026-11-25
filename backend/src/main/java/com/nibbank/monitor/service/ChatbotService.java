@@ -1,251 +1,327 @@
 package com.nibbank.monitor.service;
 
+import com.nibbank.monitor.controller.dto.AlertDTO;
+import com.nibbank.monitor.controller.dto.IncidentDTO;
+import com.nibbank.monitor.controller.dto.LogEntryDTO;
+import com.nibbank.monitor.controller.dto.TransactionTraceDTO;
 import com.nibbank.monitor.entity.*;
+import com.nibbank.monitor.persistence.LogSearch;
 import com.nibbank.monitor.repository.AlertEventRepository;
+import com.nibbank.monitor.repository.IncidentRepository;
 import com.nibbank.monitor.repository.LogEntryRepository;
 import com.nibbank.monitor.repository.ServerNodeRepository;
 import com.nibbank.monitor.repository.TransactionTraceRepository;
+import com.nibbank.monitor.util.PiiMasker;
+import com.nibbank.monitor.util.TransactionRefs;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.*;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
+/**
+ * Rule-based operations assistant (FR-8.2). It is not AI: each question is matched against a fixed set of
+ * intents and answered from stored telemetry.
+ * <p>
+ * Every intent requires the same permission as the API it summarises (traces, logs, nodes and statistics:
+ * LOGS_VIEW; alerts and incidents: ALERTS_MANAGE). A caller without it gets a NOT_PERMITTED reply, never the
+ * data. Code explanations are reference data and need only CHAT_ACCESS (checked by the controller).
+ * Replies are PII-masked here and again by the controller.
+ */
 @Service
+@Transactional(readOnly = true)
 public class ChatbotService {
 
-    private static final Pattern TX_PATTERN = Pattern.compile("(TX-[A-Za-z0-9_-]+|TX[0-9]+)");
+    static final String LOGS_VIEW = "LOGS_VIEW";
+    static final String ALERTS_MANAGE = "ALERTS_MANAGE";
+    private static final int MAX_RESULTS = 5;
+
+    /** Filler words removed before a free-text question is turned into a full-text search. */
+    private static final Set<String> FILLER = Set.of(
+        "a", "an", "and", "any", "anything", "are", "about", "all", "can", "could", "details", "did", "do", "does",
+        "everything", "find", "for", "from", "get", "give", "going", "happen", "happened", "happening", "have", "how",
+        "i", "in", "info", "information", "is", "it", "last", "latest", "list", "log", "logs", "lines", "line", "look",
+        "me", "mentioning", "my", "new", "newest", "of", "on", "or", "please", "recent", "regarding", "related", "search",
+        "see", "show", "some", "something", "tell", "that", "the", "there", "this", "to", "today", "was", "we", "were",
+        "what", "when", "where", "which", "who", "why", "with", "yesterday", "you");
 
     private final LogEntryRepository logEntryRepository;
     private final TransactionTraceRepository traceRepository;
     private final ServerNodeRepository serverNodeRepository;
     private final AlertEventRepository alertEventRepository;
-    private final com.nibbank.monitor.repository.IncidentRepository incidentRepository;
+    private final IncidentRepository incidentRepository;
+    private final TelemetryStatsService statsService;
 
     public ChatbotService(LogEntryRepository logEntryRepository,
                           TransactionTraceRepository traceRepository,
                           ServerNodeRepository serverNodeRepository,
                           AlertEventRepository alertEventRepository,
-                          com.nibbank.monitor.repository.IncidentRepository incidentRepository) {
-        this.incidentRepository = incidentRepository;
+                          IncidentRepository incidentRepository,
+                          TelemetryStatsService statsService) {
         this.logEntryRepository = logEntryRepository;
         this.traceRepository = traceRepository;
         this.serverNodeRepository = serverNodeRepository;
         this.alertEventRepository = alertEventRepository;
+        this.incidentRepository = incidentRepository;
+        this.statsService = statsService;
     }
 
-    public Map<String, Object> processQuery(String query, String username) {
-        Map<String, Object> response = new HashMap<>();
+    /**
+     * @param authorities the caller's granted authorities (permissions and roles)
+     */
+    public Map<String, Object> processQuery(String query, Set<String> authorities) {
         if (query == null || query.isBlank()) {
-            response.put("reply", "Hello! I am your Nib Bank Log & Transaction Assistant. How can I assist you with operations today? Try typing 'help' to see what I can do.");
-            response.put("type", "GREETING");
-            return response;
+            return reply("GREETING", "Hello! I am the NiB Monitor operations assistant. Type **help** to see what I can answer for your role.");
         }
+        String lower = query.toLowerCase(Locale.ROOT).trim();
 
-        String lower = query.toLowerCase().trim();
-
-        // 0. Response / status / reason code explanation ("explain code 51", "what is RJCT", "ISO 91")
+        // 1. Response / status / reason codes (reference data)
         boolean asksForCode = lower.contains("code") || lower.contains("explain") || lower.contains("what is")
             || lower.contains("meaning") || lower.contains("iso") || lower.contains("reason");
         if (asksForCode || query.trim().length() <= 6) {
-            java.util.Optional<ResponseCodeDictionary.CodeInfo> code = ResponseCodeDictionary.findInText(query);
+            Optional<ResponseCodeDictionary.CodeInfo> code = ResponseCodeDictionary.findInText(query);
             if (code.isPresent()) {
-                return handleCodeExplanation(code.get());
+                return codeExplanation(code.get());
             }
         }
 
-        // 1. Transaction Tracing Intent
-        Matcher txMatcher = TX_PATTERN.matcher(query.toUpperCase());
-        if (txMatcher.find() || lower.contains("trace") || lower.contains("transaction")) {
-            String targetTx = txMatcher.find() ? txMatcher.group(1) : extractTxId(query);
-            if (targetTx != null) {
-                return handleTransactionTraceQuery(targetTx);
-            }
+        // 2. Help
+        if (lower.contains("help") || lower.contains("what can you do") || lower.contains("command")) {
+            return help(authorities);
         }
 
-        // 2. Server Status Intent
-        if (lower.contains("server") || lower.contains("node") || lower.contains("infrastructure") || lower.contains("health")) {
-            return handleServerStatusQuery(lower);
+        // 3. A specific transaction
+        Optional<String> reference = TransactionRefs.findInUserText(query);
+        if (reference.isPresent()) {
+            return requires(authorities, LOGS_VIEW, "transaction traces", () -> transactionTrace(reference.get()));
         }
 
-        // 3. Errors / Critical Log Inspection Intent
-        if (lower.contains("error") || lower.contains("exception") || lower.contains("fail") || lower.contains("critical")) {
-            return handleErrorsQuery(lower);
+        // 4. Latency
+        if (lower.contains("latency") || lower.contains("slow")) {
+            return requires(authorities, LOGS_VIEW, "transaction latency", this::latency);
         }
 
-        // 4a. Incident Inquiries
+        // 5. Alerts and incidents
         if (lower.contains("incident")) {
-            return handleIncidentsQuery();
+            return requires(authorities, ALERTS_MANAGE, "incidents", this::incidents);
         }
-
-        // 4b. Alert Inquiries
         if (lower.contains("alert") || lower.contains("alarm")) {
-            return handleAlertsQuery(lower);
+            return requires(authorities, ALERTS_MANAGE, "alerts", this::alerts);
         }
 
-        // 5. System Metrics / Statistics Summary Intent
-        if (lower.contains("stats") || lower.contains("metric") || lower.contains("summary") || lower.contains("overview") || lower.contains("total")) {
-            return handleSummaryStatsQuery();
+        // 6. Errors (optionally for one node)
+        if (lower.contains("error") || lower.contains("exception") || lower.contains("fail") || lower.contains("critical")) {
+            return requires(authorities, LOGS_VIEW, "log lines", () -> errors(lower));
         }
 
-        // 6. Help Intent
-        if (lower.contains("help") || lower.contains("command") || lower.contains("what can you do")) {
-            return handleHelpQuery();
+        // 7. Nodes
+        if (lower.contains("server") || lower.contains("node") || lower.contains("infrastructure") || lower.contains("health")) {
+            return requires(authorities, LOGS_VIEW, "node status", this::nodeStatus);
         }
 
-        // Default Fallback with Search
-        return handleGenericSearch(query);
+        // 8. Statistics
+        if (lower.contains("stats") || lower.contains("statistic") || lower.contains("metric") || lower.contains("summary")
+            || lower.contains("overview") || lower.contains("total") || lower.contains("dashboard")) {
+            return requires(authorities, LOGS_VIEW, "statistics", this::statistics);
+        }
+
+        // 9. Anything else: a real full-text search over log messages
+        return requires(authorities, LOGS_VIEW, "log search", () -> search(query));
     }
 
-    private Map<String, Object> handleTransactionTraceQuery(String txId) {
-        Map<String, Object> res = new HashMap<>();
-        Optional<TransactionTrace> traceOpt = traceRepository.findByTransactionId(txId);
+    // ------------------------------------------------------------------ intents
 
+    private Map<String, Object> transactionTrace(String reference) {
+        Optional<TransactionTrace> traceOpt = traceRepository.findByTransactionId(reference);
         if (traceOpt.isEmpty()) {
-            res.put("reply", String.format("No multi-hop trace records found for transaction ID **%s**. Please verify the identifier.", txId));
-            res.put("type", "TRACE_NOT_FOUND");
-            return res;
+            return reply("TRACE_NOT_FOUND", String.format("No trace was found for transaction **%s**. Check the reference "
+                + "(T24 FT references look like FT26208HRF1H).", reference));
         }
-
         TransactionTrace trace = traceOpt.get();
         StringBuilder sb = new StringBuilder();
-        sb.append(String.format("### Transaction Trace: **%s**\n", trace.getTransactionId()));
-        sb.append(String.format("- **Channel:** %s\n", trace.getChannel()));
-        sb.append(String.format("- **Status:** %s\n", trace.getStatus().equals("SUCCESS") ? "🟢 SUCCESS" : "🔴 " + trace.getStatus()));
-        sb.append(String.format("- **Total Latency:** %d ms\n", trace.getTotalLatencyMs() != null ? trace.getTotalLatencyMs() : 0));
-        sb.append(String.format("- **Amount:** %s %s\n", trace.getAmount() != null ? trace.getAmount() : "N/A", trace.getCurrency()));
-        sb.append(String.format("- **Source Account:** %s\n", PiiAuditService.maskAccount(trace.getSourceAccount())));
-        sb.append(String.format("- **Customer Phone:** %s\n\n", PiiAuditService.maskPhone(trace.getPhoneNumber())));
-
-        sb.append("**Multi-Hop Execution Pipeline:**\n");
-        for (TransactionHop hop : trace.getHops()) {
-            String icon = "SUCCESS".equalsIgnoreCase(hop.getStatus()) ? "✅" : "❌";
-            sb.append(String.format("1. %s **Hop %d (%s)**: `%s` [%d ms] - Status: %s\n",
-                icon, hop.getHopOrder(), hop.getServerName(), hop.getServiceName(),
-                hop.getLatencyMs() != null ? hop.getLatencyMs() : 0, hop.getStatus()));
+        sb.append(String.format("### Transaction **%s**%n", trace.getTransactionId()));
+        sb.append(String.format("- **Status:** %s%n", trace.getStatus()));
+        if (trace.getChannel() != null) {
+            sb.append(String.format("- **Channel:** %s%n", trace.getChannel()));
+        }
+        if (trace.getTotalLatencyMs() != null) {
+            sb.append(String.format("- **End-to-end latency:** %,d ms%n", trace.getTotalLatencyMs()));
+        }
+        if (trace.getAmount() != null) {
+            sb.append(String.format("- **Amount:** %s %s%n", trace.getAmount().toPlainString(),
+                trace.getCurrency() == null ? "" : trace.getCurrency()));
+        }
+        if (trace.getSourceAccount() != null) {
+            sb.append(String.format("- **Source account:** %s%n", PiiMasker.maskAccount(trace.getSourceAccount())));
+        }
+        if (trace.getPhoneNumber() != null) {
+            sb.append(String.format("- **Customer phone:** %s%n", PiiMasker.maskPhone(trace.getPhoneNumber())));
+        }
+        List<TransactionHop> hops = new ArrayList<>(trace.getHops());
+        hops.sort(Comparator.comparing(TransactionHop::getRequestTimestamp, Comparator.nullsLast(Comparator.naturalOrder())));
+        sb.append(String.format("%n**Hops (%d):**%n", hops.size()));
+        int n = 1;
+        for (TransactionHop hop : hops) {
+            sb.append(String.format("%d. **%s** · `%s` · %s%s%n", n++, hop.getServerName(), hop.getServiceName(), hop.getStatus(),
+                hop.getLatencyMs() == null ? "" : String.format(" · %,d ms", hop.getLatencyMs())));
             if (hop.getErrorMessage() != null) {
-                sb.append(String.format("   > ⚠️ *Error Details:* %s\n", hop.getErrorMessage()));
+                sb.append(String.format("   > %s%n", hop.getErrorMessage()));
             }
         }
-
         if ("FAILED".equalsIgnoreCase(trace.getStatus()) && trace.getFailureReason() != null) {
-            sb.append(String.format("\n🚨 **Failure Root Cause:** %s\n", trace.getFailureReason()));
+            sb.append(String.format("%n**Failure reason:** %s%n", trace.getFailureReason()));
         }
-
-        res.put("reply", sb.toString());
-        res.put("type", "TRANSACTION_TRACE");
-        res.put("data", com.nibbank.monitor.controller.dto.TransactionTraceDTO.from(trace));
+        Map<String, Object> res = reply("TRANSACTION_TRACE", sb.toString());
+        res.put("data", TransactionTraceDTO.from(trace));
         return res;
     }
 
-    private Map<String, Object> handleServerStatusQuery(String lower) {
-        Map<String, Object> res = new HashMap<>();
-        List<ServerNode> servers = serverNodeRepository.findAllByOrderByCreatedAtAsc();
-
-        StringBuilder sb = new StringBuilder();
-        sb.append("### Core Banking Server Nodes Status\n\n");
-        sb.append("| Server Node | IP Address | Status | Format | Total Logs | Error Logs |\n");
-        sb.append("| :--- | :--- | :--- | :--- | :--- | :--- |\n");
-
-        for (ServerNode s : servers) {
-            String statusBadge = "ONLINE".equalsIgnoreCase(s.getStatus()) ? "🟢 ONLINE" :
-                                 ("DEGRADED".equalsIgnoreCase(s.getStatus()) ? "🟡 DEGRADED" : "🔴 OFFLINE");
-            long totalLogs = s.getTotalLogCount() != null ? s.getTotalLogCount() : 0L;
-            long errorLogs = s.getErrorLogCount() != null ? s.getErrorLogCount() : 0L;
-            sb.append(String.format("| **%s** | `%s` | %s | %s | %,d | %,d |\n",
-                s.getName(), s.getIpAddress(), statusBadge, s.getLogFormat(), totalLogs, errorLogs));
-        }
-
-        res.put("reply", sb.toString());
-        res.put("type", "SERVERS_STATUS");
-        res.put("data", servers);
-        return res;
-    }
-
-    private Map<String, Object> handleErrorsQuery(String lower) {
-        Map<String, Object> res = new HashMap<>();
-        List<LogEntry> errorLogs = logEntryRepository.findTop5ByLogLevelInOrderByTimestampDesc(
-            List.of(LogLevel.ERROR, LogLevel.CRITICAL)
-        );
-
-        if (errorLogs.isEmpty()) {
-            res.put("reply", "Great news! No errors or critical events were found in recent log telemetry.");
-            res.put("type", "NO_ERRORS");
-            return res;
-        }
-
-        StringBuilder sb = new StringBuilder();
-        sb.append(String.format("### Recent System & Transaction Errors (%d latest events)\n\n", errorLogs.size()));
-        for (LogEntry err : errorLogs) {
-            String badge = err.getLogLevel() == LogLevel.CRITICAL ? "🚨 CRITICAL" : "⚠️ ERROR";
-            sb.append(String.format("- **%s** [%s] on **%s** (`%s`):\n  %s\n",
-                badge, err.getTimestamp().toString().replace("T", " "),
-                err.getServerName(), err.getServiceName(), err.getMessage()));
-            if (err.getExceptionDetails() != null) {
-                sb.append(String.format("  > *Exception:* `%s`\n", err.getExceptionDetails()));
+    private Map<String, Object> latency() {
+        Map<String, Object> stats = statsService.transactionStats();
+        List<TransactionTrace> slowest = traceRepository.findTop5ByStartTimeGreaterThanEqualAndTotalLatencyMsNotNullOrderByTotalLatencyMsDesc(
+            LocalDateTime.now().minusHours(24));
+        StringBuilder sb = new StringBuilder("### Transaction latency (last 24 hours)\n\n");
+        sb.append(String.format("- **Average end-to-end latency:** %s ms%n", stats.get("averageLatencyMs")));
+        if (slowest.isEmpty()) {
+            sb.append("- No transactions with a measured latency in the last 24 hours.\n");
+        } else {
+            sb.append("\n**Slowest transactions:**\n");
+            for (TransactionTrace t : slowest) {
+                sb.append(String.format("- **%s** · %,d ms · %s%n", t.getTransactionId(), t.getTotalLatencyMs(), t.getStatus()));
             }
         }
-
-        res.put("reply", sb.toString());
-        res.put("type", "ERROR_LOGS");
-        res.put("data", errorLogs.stream().map(l -> com.nibbank.monitor.controller.dto.LogEntryDTO.fromEntity(l, true)).toList());
+        Map<String, Object> res = reply("LATENCY", sb.toString());
+        res.put("data", slowest.stream().map(TransactionTraceDTO::from).toList());
         return res;
     }
 
-    private Map<String, Object> handleAlertsQuery(String lower) {
-        Map<String, Object> res = new HashMap<>();
-        List<AlertEvent> alerts = alertEventRepository.findByAcknowledgedFalseOrderByCreatedAtDesc();
+    private Map<String, Object> errors(String lower) {
+        Optional<ServerNode> node = mentionedNode(lower);
+        List<LogLevel> levels = List.of(LogLevel.ERROR, LogLevel.CRITICAL);
+        List<LogEntry> errors = node.isPresent()
+            ? logEntryRepository.findTop5ByServerNameAndLogLevelInOrderByTimestampDesc(node.get().getName(), levels)
+            : logEntryRepository.findTop5ByLogLevelInOrderByTimestampDesc(levels);
+        String scope = node.map(n -> " on **" + n.getName() + "**").orElse("");
+        if (errors.isEmpty()) {
+            return reply("NO_ERRORS", "No ERROR or CRITICAL log lines are stored" + scope + ".");
+        }
+        StringBuilder sb = new StringBuilder(String.format("### Latest %d error lines%s%n%n", errors.size(), scope));
+        for (LogEntry e : errors) {
+            sb.append(String.format("- **%s** %s · **%s** · `%s`%n  %s%n", e.getLogLevel(), e.getTimestamp().toString().replace('T', ' '),
+                e.getServerName(), e.getServiceName(), e.getMessage()));
+            if (e.getExceptionDetails() != null) {
+                sb.append(String.format("  > %s%n", e.getExceptionDetails()));
+            }
+        }
+        Map<String, Object> res = reply("ERROR_LOGS", sb.toString());
+        res.put("data", errors.stream().map(l -> LogEntryDTO.fromEntity(l, true)).toList());
+        return res;
+    }
 
+    private Map<String, Object> alerts() {
+        List<AlertEvent> alerts = alertEventRepository.findByAcknowledgedFalseOrderByCreatedAtDesc();
         if (alerts.isEmpty()) {
-            res.put("reply", "All operational alerts are currently acknowledged and resolved. No active incidents.");
-            res.put("type", "NO_ALERTS");
+            return reply("NO_ALERTS", "There are no unacknowledged alerts.");
+        }
+        StringBuilder sb = new StringBuilder(String.format("### Unacknowledged alerts: %d%n%n", alerts.size()));
+        for (AlertEvent a : alerts.subList(0, Math.min(alerts.size(), 10))) {
+            sb.append(String.format("- **[%s]** %s (node `%s`)%n", a.getSeverity(), a.getTitle(), a.getServerName()));
+        }
+        if (alerts.size() > 10) {
+            sb.append(String.format("%n…and %d more on the Alerts page.%n", alerts.size() - 10));
+        }
+        Map<String, Object> res = reply("ALERTS", sb.toString());
+        res.put("data", alerts.stream().limit(10).map(AlertDTO::from).toList());
+        return res;
+    }
+
+    private Map<String, Object> incidents() {
+        long open = incidentRepository.countByStatus("OPEN");
+        long investigating = incidentRepository.countByStatus("INVESTIGATING");
+        List<Incident> active = incidentRepository.findAll(
+            (root, q, cb) -> root.get("status").in("OPEN", "INVESTIGATING"),
+            PageRequest.of(0, MAX_RESULTS, Sort.by(Sort.Direction.DESC, "updatedAt"))).getContent();
+        if (active.isEmpty()) {
+            return reply("INCIDENTS", "There are no open or investigating incidents.");
+        }
+        StringBuilder sb = new StringBuilder(String.format("### Active incidents: %d open, %d investigating%n%n", open, investigating));
+        for (Incident i : active) {
+            sb.append(String.format("- **#%d** [%s · %s] %s — %s, owner: %s%n", i.getId(), i.getSeverity(), i.getStatus(),
+                i.getTitle(), i.getServerName(), i.getAssignedTo() == null ? "unassigned" : i.getAssignedTo()));
+        }
+        Map<String, Object> res = reply("INCIDENTS", sb.toString());
+        res.put("data", active.stream().map(IncidentDTO::from).toList());
+        return res;
+    }
+
+    private Map<String, Object> nodeStatus() {
+        List<ServerNode> nodes = serverNodeRepository.findAllByOrderByCreatedAtAsc();
+        StringBuilder sb = new StringBuilder("### Monitored nodes\n\n| Node | Status | Log format | Stored lines | Error lines |\n| :--- | :--- | :--- | ---: | ---: |\n");
+        for (ServerNode s : nodes) {
+            sb.append(String.format("| **%s** | %s | %s | %,d | %,d |%n", s.getName(), s.getStatus(), s.getLogFormat(),
+                s.getTotalLogCount() == null ? 0 : s.getTotalLogCount(), s.getErrorLogCount() == null ? 0 : s.getErrorLogCount()));
+        }
+        Map<String, Object> res = reply("SERVERS_STATUS", sb.toString());
+        res.put("data", nodes);
+        return res;
+    }
+
+    private Map<String, Object> statistics() {
+        Map<String, Object> logs = statsService.logStats();
+        Map<String, Object> tx = statsService.transactionStats();
+        String text = String.format("""
+            ### Monitoring summary
+            - **Stored log lines:** %,d (INFO %,d · WARN %,d · ERROR %,d · CRITICAL %,d)
+            - **Unacknowledged alerts:** %,d
+            - **Transactions:** %,d (success %,d · failed %,d · in progress %,d)
+            - **Average latency (24 h):** %s ms
+            """,
+            (Long) logs.get("totalLogs"), (Long) logs.get("infoCount"), (Long) logs.get("warnCount"),
+            (Long) logs.get("errorCount"), (Long) logs.get("criticalCount"), (Long) logs.get("activeAlerts"),
+            (Long) tx.get("totalTransactions"), (Long) tx.get("successCount"), (Long) tx.get("failedCount"),
+            (Long) tx.get("inProgressCount"), tx.get("averageLatencyMs"));
+        Map<String, Object> res = reply("STATS_SUMMARY", text);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("logs", logs);
+        data.put("transactions", tx);
+        res.put("data", data);
+        return res;
+    }
+
+    private Map<String, Object> search(String query) {
+        StringBuilder words = new StringBuilder();
+        for (String w : query.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}_]+")) {
+            if (!w.isBlank() && !FILLER.contains(w)) {
+                words.append(w).append(' ');
+            }
+        }
+        LogSearch.Plan plan = LogSearch.plan(words.toString().trim().isEmpty() ? "-" : words.toString(), LogSearch.Scope.TEXT);
+        if (plan.mode() != LogSearch.Mode.FULL_TEXT) {
+            Map<String, Object> res = help(Set.of(LOGS_VIEW));
+            res.put("reply", "I did not understand the question. " + res.get("reply"));
             return res;
         }
-
-        StringBuilder sb = new StringBuilder();
-        sb.append(String.format("### Active Operational Alerts (%d unacknowledged)\n\n", alerts.size()));
-        for (AlertEvent a : alerts) {
-            sb.append(String.format("- **[%s]** %s (Server: `%s`)\n  %s\n",
-                a.getSeverity(), a.getTitle(), a.getServerName(), a.getDescription()));
+        List<LogEntry> hits = logEntryRepository.findPageCapped(LogSearch.toSpecification(plan),
+            PageRequest.of(0, MAX_RESULTS, Sort.by(Sort.Direction.DESC, "timestamp")), MAX_RESULTS).content();
+        String terms = plan.booleanQuery().replace("+", "").replace("*", "");
+        if (hits.isEmpty()) {
+            return reply("SEARCH_RESULTS", String.format("No stored log lines contain all of: **%s**. Type **help** for the questions I can answer.", terms));
         }
-
-        res.put("reply", sb.toString());
-        res.put("type", "ALERTS");
-        res.put("data", alerts.stream().map(com.nibbank.monitor.controller.dto.AlertDTO::from).toList());
+        StringBuilder sb = new StringBuilder(String.format("### Newest log lines matching: %s%n%n", terms));
+        for (LogEntry e : hits) {
+            sb.append(String.format("- %s · **%s** · %s · %s%n", e.getTimestamp().toString().replace('T', ' '), e.getServerName(),
+                e.getLogLevel(), e.getMessage()));
+        }
+        Map<String, Object> res = reply("SEARCH_RESULTS", sb.toString());
+        res.put("data", hits.stream().map(l -> LogEntryDTO.fromEntity(l, true)).toList());
         return res;
     }
 
-    private Map<String, Object> handleSummaryStatsQuery() {
-        Map<String, Object> res = new HashMap<>();
-        long totalLogs = logEntryRepository.count();
-        long infoCount = logEntryRepository.countByLogLevel(LogLevel.INFO);
-        long warnCount = logEntryRepository.countByLogLevel(LogLevel.WARN);
-        long errorCount = logEntryRepository.countByLogLevel(LogLevel.ERROR);
-        long critCount = logEntryRepository.countByLogLevel(LogLevel.CRITICAL);
-        long unackAlerts = alertEventRepository.countByAcknowledgedFalse();
-        Double avgLatency = traceRepository.getAverageLatencySince(LocalDateTime.now().minusHours(24));
-
-        StringBuilder sb = new StringBuilder();
-        sb.append("### Nib Bank Operations Dashboard Summary\n\n");
-        sb.append(String.format("- **Total Ingested Logs:** %,d\n", totalLogs));
-        sb.append(String.format("- **Information Logs:** %,d\n", infoCount));
-        sb.append(String.format("- **Warnings:** %,d\n", warnCount));
-        sb.append(String.format("- **Errors:** %,d\n", errorCount));
-        sb.append(String.format("- **Critical Alerts:** %,d\n", critCount));
-        sb.append(String.format("- **Active Unacknowledged Alerts:** %d\n", unackAlerts));
-        sb.append(String.format("- **Avg 24h Transaction Latency:** %.1f ms\n", avgLatency != null ? avgLatency : 0.0));
-
-        res.put("reply", sb.toString());
-        res.put("type", "STATS_SUMMARY");
-        return res;
-    }
-
-    private Map<String, Object> handleCodeExplanation(ResponseCodeDictionary.CodeInfo info) {
-        Map<String, Object> res = new HashMap<>();
-        res.put("reply", String.format("### %s — `%s`%n**Meaning:** %s%n%n**Suggested action:** %s",
+    private Map<String, Object> codeExplanation(ResponseCodeDictionary.CodeInfo info) {
+        Map<String, Object> res = reply("CODE_EXPLANATION", String.format("### %s — `%s`%n**Meaning:** %s%n%n**Suggested action:** %s",
             info.scheme(), info.code(), info.meaning(), info.action()));
-        res.put("type", "CODE_EXPLANATION");
         Map<String, Object> data = new HashMap<>();
         data.put("code", info.code());
         data.put("scheme", info.scheme());
@@ -255,71 +331,64 @@ public class ChatbotService {
         return res;
     }
 
-    private Map<String, Object> handleIncidentsQuery() {
-        Map<String, Object> res = new HashMap<>();
-        long open = incidentRepository.countByStatus("OPEN");
-        long investigating = incidentRepository.countByStatus("INVESTIGATING");
-        java.util.List<com.nibbank.monitor.entity.Incident> active = incidentRepository.findAll(
-            (root, q, cb) -> root.get("status").in("OPEN", "INVESTIGATING"),
-            org.springframework.data.domain.PageRequest.of(0, 5, org.springframework.data.domain.Sort.by(
-                org.springframework.data.domain.Sort.Direction.DESC, "updatedAt"))).getContent();
-        if (active.isEmpty()) {
-            res.put("reply", "There are no open or investigating incidents right now.");
-            res.put("type", "INCIDENTS");
+    private Map<String, Object> help(Set<String> authorities) {
+        StringBuilder sb = new StringBuilder("### What I can answer for your role\n");
+        if (authorities.contains(LOGS_VIEW)) {
+            sb.append("""
+                - **A transaction:** *"Trace FT26208HRF1H"*, *"What happened to TX-NIB-10004?"*
+                - **Latency:** *"What is the transaction latency?"*
+                - **Errors:** *"Show recent errors"*, *"Errors on nib-wso2-esb01"*
+                - **Nodes:** *"Show server status"*
+                - **Summary:** *"Show the dashboard summary"*
+                - **Search:** any other words are searched in the stored log messages
+                """);
+        }
+        if (authorities.contains(ALERTS_MANAGE)) {
+            sb.append("""
+                - **Alerts:** *"List unacknowledged alerts"*
+                - **Incidents:** *"Show open incidents"*
+                """);
+        }
+        sb.append("""
+            - **Response codes (ISO 8583 / ISO 20022):** *"Explain code 51"*, *"What is RJCT?"*, *"Explain reason AC04"*
+            """);
+        return reply("HELP", sb.toString());
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private Map<String, Object> requires(Set<String> authorities, String permission, String subject,
+                                         java.util.function.Supplier<Map<String, Object>> answer) {
+        if (!authorities.contains(permission)) {
+            Map<String, Object> res = reply("NOT_PERMITTED", String.format(
+                "Your role does not include access to %s (%s). Ask an administrator if you need it.", subject, permission));
+            res.put("requiredPermission", permission);
             return res;
         }
-        StringBuilder sb = new StringBuilder();
-        sb.append(String.format("### Active incidents: %d open, %d investigating%n%n", open, investigating));
-        for (com.nibbank.monitor.entity.Incident i : active) {
-            sb.append(String.format("- **#%d** [%s · %s] %s — %s, owner: %s%n", i.getId(), i.getSeverity(), i.getStatus(),
-                i.getTitle(), i.getServerName(), i.getAssignedTo() == null ? "unassigned" : i.getAssignedTo()));
+        return answer.get();
+    }
+
+    /** A registered node named in the question, by full name or by a distinctive part of it (e.g. "wso2"). */
+    private Optional<ServerNode> mentionedNode(String lower) {
+        for (ServerNode node : serverNodeRepository.findAllByOrderByCreatedAtAsc()) {
+            String name = node.getName().toLowerCase(Locale.ROOT);
+            if (lower.contains(name)) {
+                return Optional.of(node);
+            }
+            for (String part : name.split("-")) {
+                if (part.length() >= 3 && !part.equals("nib") && part.chars().anyMatch(Character::isLetter)
+                    && lower.matches(".*\\b" + java.util.regex.Pattern.quote(part) + "\\b.*")) {
+                    return Optional.of(node);
+                }
+            }
         }
-        res.put("reply", sb.toString());
-        res.put("type", "INCIDENTS");
-        res.put("data", active.stream().map(com.nibbank.monitor.controller.dto.IncidentDTO::from).toList());
-        return res;
+        return Optional.empty();
     }
 
-    private Map<String, Object> handleHelpQuery() {
+    private static Map<String, Object> reply(String type, String text) {
         Map<String, Object> res = new HashMap<>();
-        String help = """
-            ### Nib Bank Log & Transaction Assistant
-            You can ask me questions about bank operations in natural language:
-            
-            - **Transaction Tracing:**
-              - *"Trace TX-NIB-10001"*
-              - *"What happened to transaction TX-NIB-10004?"*
-            - **Server Status:**
-              - *"Show server status"*
-              - *"Are all core banking nodes healthy?"*
-            - **Errors & Incidents:**
-              - *"Show recent errors"*
-              - *"What are the critical failures on WSO2 ESB?"*
-              - *"List unacknowledged alerts"*
-            - **Telemetry & Stats:**
-              - *"Show dashboard summary"*
-              - *"What is the transaction latency?"*
-            - **Incidents:**
-              - *"Show open incidents"*
-            - **Response codes (ISO 8583 / ISO 20022):**
-              - *"Explain code 51"*
-              - *"What is RJCT?"* or *"Explain reason AC04"*
-            """;
-        res.put("reply", help);
-        res.put("type", "HELP");
+        res.put("type", type);
+        res.put("reply", text);
         return res;
-    }
-
-    private Map<String, Object> handleGenericSearch(String query) {
-        Map<String, Object> res = new HashMap<>();
-        res.put("reply", String.format("I searched for \"%s\". Try asking specifically about a transaction ID (e.g. `trace TX-NIB-10001`), server status, or recent errors.", query));
-        res.put("type", "GENERIC_SEARCH");
-        return res;
-    }
-
-    private String extractTxId(String text) {
-        Matcher m = TX_PATTERN.matcher(text.toUpperCase());
-        if (m.find()) return m.group(1);
-        return null;
     }
 }

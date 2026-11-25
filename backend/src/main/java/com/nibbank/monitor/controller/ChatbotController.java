@@ -31,7 +31,10 @@ public class ChatbotController {
         if (query != null && query.length() > 500) {
             throw com.nibbank.monitor.exception.ApiException.badRequest("Query must be at most 500 characters");
         }
-        Map<String, Object> result = new java.util.HashMap<>(chatbotService.processQuery(query, authentication.getName()));
+        java.util.Set<String> authorities = authentication.getAuthorities().stream()
+            .map(org.springframework.security.core.GrantedAuthority::getAuthority)
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        Map<String, Object> result = new java.util.HashMap<>(chatbotService.processQuery(query, authorities));
         // Defence in depth: replies are composed from log text and must never carry customer PII
         Object reply = result.get("reply");
         if (reply instanceof String text) {

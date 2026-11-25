@@ -32,6 +32,8 @@ public interface TransactionTraceRepository extends JpaRepository<TransactionTra
 
     long countByStatus(String status);
 
+    List<TransactionTrace> findTop5ByStartTimeGreaterThanEqualAndTotalLatencyMsNotNullOrderByTotalLatencyMsDesc(LocalDateTime since);
+
     @Query("SELECT AVG(t.totalLatencyMs) FROM TransactionTrace t WHERE t.totalLatencyMs IS NOT NULL AND t.startTime >= :since")
     Double getAverageLatencySince(@Param("since") LocalDateTime since);
 

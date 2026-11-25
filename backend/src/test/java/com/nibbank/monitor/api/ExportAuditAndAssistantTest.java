@@ -117,8 +117,11 @@ class ExportAuditAndAssistantTest extends AbstractIntegrationTest {
     }
 
     @Test
-    void incidentsIntent() throws Exception {
-        assertEquals("INCIDENTS", ask("show open incidents").get("type").asText());
+    @DisplayName("Support desk cannot read incidents through the assistant (ALERTS_MANAGE), but gets code help")
+    void incidentsIntentRespectsRbac() throws Exception {
+        JsonNode refused = ask("show open incidents");
+        assertEquals("NOT_PERMITTED", refused.get("type").asText());
+        assertEquals("ALERTS_MANAGE", refused.get("requiredPermission").asText());
         assertTrue(ask("help").get("reply").asText().contains("Explain code 51"));
     }
 }

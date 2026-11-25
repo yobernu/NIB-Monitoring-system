@@ -140,15 +140,15 @@ class NibMonitorApplicationTests {
         assertNotNull(unmasked.get("phoneNumber"));
 
         // 8. Verify Chatbot Queries
-        Map<String, Object> traceChat = chatbotService.processQuery("trace TX-NIB-10001", "operator");
+        Map<String, Object> traceChat = chatbotService.processQuery("trace TX-NIB-10001", java.util.Set.of("LOGS_VIEW", "CHAT_ACCESS"));
         assertEquals("TRANSACTION_TRACE", traceChat.get("type"));
         assertTrue(traceChat.get("reply").toString().contains("SUCCESS"));
 
-        Map<String, Object> serverChat = chatbotService.processQuery("show server status", "operator");
+        Map<String, Object> serverChat = chatbotService.processQuery("show server status", java.util.Set.of("LOGS_VIEW", "CHAT_ACCESS"));
         assertEquals("SERVERS_STATUS", serverChat.get("type"));
         assertTrue(serverChat.get("reply").toString().contains("nib-superapp-srv01"));
 
-        Map<String, Object> statsChat = chatbotService.processQuery("give me dashboard stats", "operator");
+        Map<String, Object> statsChat = chatbotService.processQuery("give me dashboard stats", java.util.Set.of("LOGS_VIEW", "CHAT_ACCESS"));
         assertEquals("STATS_SUMMARY", statsChat.get("type"));
     }
 
