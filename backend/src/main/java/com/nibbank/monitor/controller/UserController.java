@@ -12,6 +12,8 @@ import com.nibbank.monitor.repository.UserRepository;
 import com.nibbank.monitor.security.LoginAttemptService;
 import com.nibbank.monitor.security.PasswordPolicy;
 import com.nibbank.monitor.util.LogSanitizer;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,6 +34,7 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/users")
 @PreAuthorize("hasRole('ADMIN')")
+@Tag(name = "User Administration", description = "Provision staff accounts, update corporate profiles, assign RBAC roles, and manage credentials.")
 public class UserController {
 
     private static final Logger securityAudit = LoggerFactory.getLogger("SECURITY_AUDIT");
@@ -52,6 +55,7 @@ public class UserController {
         this.loginAttemptService = loginAttemptService;
     }
 
+    @Operation(summary = "List staff accounts", description = "Retrieves active staff accounts with profile metadata, assigned roles, and login statistics.")
     @GetMapping
     @Transactional(readOnly = true)
     public ResponseEntity<List<UserDTO>> getAllUsers() {
@@ -61,12 +65,14 @@ public class UserController {
             .toList());
     }
 
+    @Operation(summary = "Get staff account by ID", description = "Retrieves details for a single staff account.")
     @GetMapping("/{id}")
     @Transactional(readOnly = true)
     public ResponseEntity<UserDTO> getUserById(@PathVariable Long id) {
         return ResponseEntity.ok(UserDTO.fromEntity(findUser(id)));
     }
 
+    @Operation(summary = "Create staff account", description = "Provisions a new staff user account with temporary credentials and assigned RBAC roles.")
     @PostMapping
     @Transactional
     public ResponseEntity<UserDTO> createUser(@Valid @RequestBody CreateUserRequest request, Authentication authentication) {
@@ -100,6 +106,7 @@ public class UserController {
     }
 
     /** Body {@code {"enabled": true|false}}; without a body the current state is toggled. */
+    @Operation(summary = "Enable or disable staff account", description = "Toggles or sets the enabled status of a staff user account. Revokes active tokens upon disable.")
     @PutMapping("/{id}/status")
     @Transactional
     public ResponseEntity<UserDTO> updateUserStatus(@PathVariable Long id,
@@ -125,6 +132,7 @@ public class UserController {
         return ResponseEntity.ok(UserDTO.fromEntity(saved));
     }
 
+    @Operation(summary = "Assign roles to user", description = "Updates the set of RBAC roles granted to a staff member.")
     @PutMapping("/{id}/roles")
     @Transactional
     public ResponseEntity<UserDTO> updateUserRoles(@PathVariable Long id,
@@ -150,6 +158,7 @@ public class UserController {
     }
 
     /** Administrative password reset: sets a temporary password, unlocks the account, forces a change at next login. */
+    @Operation(summary = "Administrative password reset", description = "Resets user password, unlocks failed login locks, and flags account for mandatory change on next login.")
     @PutMapping("/{id}/password")
     @Transactional
     public ResponseEntity<UserDTO> resetPassword(@PathVariable Long id,
@@ -167,6 +176,7 @@ public class UserController {
     }
 
     /** Edit profile fields (full name, e-mail, department). Username and credentials are not editable here. */
+    @Operation(summary = "Update user profile details", description = "Updates full name, corporate email address, and department for an existing user.")
     @PutMapping("/{id}")
     @Transactional
     public ResponseEntity<UserDTO> updateProfile(@PathVariable Long id,
@@ -190,6 +200,7 @@ public class UserController {
      * Soft delete: disables the account, revokes its sessions and hides it from the directory. The row is kept so
      * the username can never be reused and audit records stay attributable.
      */
+    @Operation(summary = "Soft delete staff account", description = "Disables account and hides it from the directory while preserving identity attribution for past audit entries.")
     @DeleteMapping("/{id}")
     @Transactional
     public ResponseEntity<Void> deleteUser(@PathVariable Long id, Authentication authentication) {

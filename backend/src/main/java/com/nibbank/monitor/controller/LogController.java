@@ -12,6 +12,9 @@ import com.nibbank.monitor.service.LogIngestionService;
 import com.nibbank.monitor.service.PiiAuditService;
 import com.nibbank.monitor.util.LogSanitizer;
 import com.nibbank.monitor.util.PageRequests;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
@@ -33,6 +36,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 @RestController
 @RequestMapping("/api/logs")
+@Tag(name = "Log Telemetry & Ingestion", description = "Query, filter, export, and ingest heterogeneous banking logs with PII masking and noise reduction.")
 public class LogController {
 
     private static final Logger log = LoggerFactory.getLogger(LogController.class);
@@ -78,6 +82,7 @@ public class LogController {
         this.simulationEnabled = simulationEnabled;
     }
 
+    @Operation(summary = "Search and filter logs", description = "Query ingested banking logs with multi-field search, pagination, server filter, log level filter, and business transaction toggle.")
     @GetMapping
     @PreAuthorize("hasAuthority('LOGS_VIEW')")
     public ResponseEntity<Map<String, Object>> getLogs(
@@ -168,6 +173,7 @@ public class LogController {
      * Capped at {@code nib.export.max-rows}; the {@code X-Export-Truncated} header reports capping. Every export is
      * recorded in the security audit log (data egress).
      */
+    @Operation(summary = "Export logs to CSV", description = "Exports filtered logs adhering to RFC 4180 with UTF-8 BOM, formula-injection protection, and capped rows.")
     @GetMapping("/export")
     @PreAuthorize("hasAuthority('LOGS_EXPORT')")
     public ResponseEntity<byte[]> exportCsv(
@@ -245,6 +251,7 @@ public class LogController {
         return "\"" + v.replace("\"", "\"\"") + "\"";
     }
 
+    @Operation(summary = "Get single log entry", description = "Retrieves an atomic log entry by database ID with masked customer PII.")
     @GetMapping("/{id}")
     @PreAuthorize("hasAuthority('LOGS_VIEW')")
     public ResponseEntity<LogEntryDTO> getLogById(@PathVariable Long id) {
@@ -254,6 +261,7 @@ public class LogController {
     }
 
     /** FR-4.2 – FR-4.4: audited, justification-gated unmasking. */
+    @Operation(summary = "Unmask customer PII", description = "Audited endpoint requiring PII_DECRYPT authority and mandatory justification to reveal raw account and phone numbers. Records access to immutable audit log.")
     @PostMapping("/{id}/unmask")
     @PreAuthorize("hasAuthority('PII_DECRYPT')")
     public ResponseEntity<Map<String, String>> unmaskCustomerPii(
@@ -266,6 +274,7 @@ public class LogController {
         return ResponseEntity.ok(unmasked);
     }
 
+    @Operation(summary = "Log statistics summary", description = "Returns aggregated counts of total logs, error logs, online vs historical ratios, and per-server breakdowns.")
     @GetMapping("/stats")
     @PreAuthorize("hasAuthority('LOGS_VIEW')")
     public ResponseEntity<Map<String, Object>> getStats() {
@@ -273,6 +282,7 @@ public class LogController {
     }
 
     /** Dashboard trend: log volume per hour (24h) or day (7d / 30d), split by level, zero-filled. */
+    @Operation(summary = "Log volume time series", description = "Returns zero-filled time-series histogram buckets for dashboard trend charts.")
     @GetMapping("/stats/timeseries")
     @PreAuthorize("hasAuthority('LOGS_VIEW')")
     public ResponseEntity<com.nibbank.monitor.service.TelemetryTrendService.Series<com.nibbank.monitor.service.TelemetryTrendService.LogPoint>> getLogTimeseries(
@@ -284,6 +294,7 @@ public class LogController {
      * FR-7.3 pipeline self-test. Injects synthetic telemetry, so it is disabled unless
      * {@code nib.features.simulation-enabled=true} and requires SERVERS_MANAGE.
      */
+    @Operation(summary = "Simulate live banking transaction", description = "Generates and injects a 3-hop payment (SuperApp -> WSO2 -> T24) into live telemetry for testing.")
     @PostMapping("/simulate")
     @PreAuthorize("hasAuthority('SERVERS_MANAGE')")
     public ResponseEntity<Map<String, Object>> simulateLiveLogStream(Authentication authentication) {
@@ -319,6 +330,7 @@ public class LogController {
      * The file is spooled and queued; 202 returns the job to follow on {@code /api/ingestion/jobs/{id}}.
      * 409 DUPLICATE_FILE when the same file is already ingested/queued for the node, 503 INGESTION_QUEUE_FULL.
      */
+    @Operation(summary = "Upload raw log file", description = "Multipart upload for offline .log/.txt files (up to 50MB) queued for asynchronous background ingestion into a specified server node.")
     @PostMapping(value = "/upload", consumes = { "multipart/form-data" })
     @PreAuthorize("hasAuthority('SERVERS_MANAGE')")
     public ResponseEntity<Map<String, Object>> uploadLogFile(

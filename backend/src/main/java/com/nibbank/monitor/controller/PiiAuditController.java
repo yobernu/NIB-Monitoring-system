@@ -5,6 +5,8 @@ import com.nibbank.monitor.exception.ApiException;
 import com.nibbank.monitor.repository.PiiAuditLogRepository;
 import com.nibbank.monitor.util.PageRequests;
 import com.nibbank.monitor.util.PiiMasker;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Sort;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -25,6 +27,7 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/audit/pii")
 @PreAuthorize("hasAuthority('PII_DECRYPT')")
+@Tag(name = "PII Compliance Audit", description = "Query immutable compliance audit trails of customer account/phone decryption events.")
 public class PiiAuditController {
 
     private final PiiAuditLogRepository auditLogRepository;
@@ -41,6 +44,7 @@ public class PiiAuditController {
         }
     }
 
+    @Operation(summary = "Search PII unmasking audit trail", description = "Immutable audit ledger of every sensitive customer PII decryption event, including operator, timestamp, justification, and client IP.")
     @GetMapping
     public ResponseEntity<Map<String, Object>> getAuditLogs(
             @RequestParam(defaultValue = "0") int page,

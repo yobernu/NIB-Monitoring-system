@@ -3,6 +3,8 @@ package com.nibbank.monitor.controller;
 import com.nibbank.monitor.controller.dto.AlertDTO;
 import com.nibbank.monitor.entity.AlertEvent;
 import com.nibbank.monitor.util.PageRequests;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.security.access.prepost.PreAuthorize;
 import java.util.Set;
 import com.nibbank.monitor.service.AlertingService;
@@ -23,6 +25,7 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/alerts")
 @PreAuthorize("hasAuthority('ALERTS_MANAGE')")
+@Tag(name = "Alerts & Operational Rules", description = "Monitor error/critical log threshold alerts, acknowledge incidents, and trigger emergency email notifications.")
 public class AlertController {
 
     private static final Set<String> SORTABLE = Set.of("createdAt", "severity", "serverName", "acknowledged", "id");
@@ -33,6 +36,7 @@ public class AlertController {
         this.alertingService = alertingService;
     }
 
+    @Operation(summary = "Search and list alerts", description = "Paginated operational threshold alerts with severity, status, and keyword filtering.")
     @GetMapping
     public ResponseEntity<Map<String, Object>> getAlerts(
             @RequestParam(required = false) AlertSeverity severity,
@@ -60,16 +64,19 @@ public class AlertController {
         return ResponseEntity.ok(res);
     }
 
+    @Operation(summary = "List unacknowledged active alerts", description = "Retrieves all current unacknowledged alerts sorted by creation time descending.")
     @GetMapping("/active")
     public ResponseEntity<List<AlertDTO>> getActiveAlerts() {
         return ResponseEntity.ok(alertingService.getUnacknowledgedAlerts().stream().map(AlertDTO::from).toList());
     }
 
+    @Operation(summary = "Acknowledge alert", description = "Marks an alert as acknowledged by the calling operator.")
     @PostMapping("/{id}/acknowledge")
     public ResponseEntity<AlertDTO> acknowledgeAlert(@PathVariable Long id, Authentication authentication) {
         return ResponseEntity.ok(AlertDTO.from(alertingService.acknowledgeAlert(id, authentication.getName())));
     }
 
+    @Operation(summary = "Dispatch email notification", description = "Triggers an alert email notification through the configured bank SMTP gateway.")
     @PostMapping("/{id}/dispatch-email")
     public ResponseEntity<Map<String, Object>> dispatchEmail(@PathVariable Long id) {
         AlertingService.DispatchResult result = alertingService.dispatchEmailNotification(id);

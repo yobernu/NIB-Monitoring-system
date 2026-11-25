@@ -18,6 +18,8 @@ import com.nibbank.monitor.repository.UserRepository;
 import com.nibbank.monitor.security.UserAuthorities;
 import com.nibbank.monitor.util.LogSanitizer;
 import com.nibbank.monitor.util.PageRequests;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
@@ -42,6 +44,7 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/incidents")
 @PreAuthorize("hasAuthority('ALERTS_MANAGE')")
+@Tag(name = "ITIL Incident Management", description = "Track, escalate, assign, and resolve operational banking incidents with full audit notes.")
 public class IncidentController {
 
     private static final Logger audit = LoggerFactory.getLogger("SECURITY_AUDIT");
@@ -69,6 +72,7 @@ public class IncidentController {
         this.userRepository = userRepository;
     }
 
+    @Operation(summary = "Search and list ITIL incidents", description = "Paginated list of operational incident tickets with status, severity, server, and free-text search.")
     @GetMapping
     @Transactional(readOnly = true)
     public ResponseEntity<Map<String, Object>> getIncidents(
@@ -112,6 +116,7 @@ public class IncidentController {
         return ResponseEntity.ok(body);
     }
 
+    @Operation(summary = "Incident ticket counts", description = "Summary breakdown of open, investigating, resolved, closed, critical, and high incidents.")
     @GetMapping("/summary")
     public ResponseEntity<Map<String, Object>> getIncidentSummary() {
         Map<String, Object> summary = new HashMap<>();
@@ -125,6 +130,7 @@ public class IncidentController {
     }
 
     /** People an incident may be assigned to: enabled accounts holding ALERTS_MANAGE. */
+    @Operation(summary = "List eligible incident assignees", description = "Returns active staff members who hold ALERTS_MANAGE rights and can be assigned incidents.")
     @GetMapping("/assignees")
     @Transactional(readOnly = true)
     public ResponseEntity<List<Map<String, String>>> getAssignees() {
@@ -136,6 +142,7 @@ public class IncidentController {
         return ResponseEntity.ok(list);
     }
 
+    @Operation(summary = "Get full incident detail", description = "Retrieves incident data along with linked alert, correlated transaction, and underlying server logs.")
     @GetMapping("/{id}")
     @Transactional(readOnly = true)
     public ResponseEntity<IncidentDetailResponse> getIncidentDetail(@PathVariable Long id) {
@@ -154,6 +161,7 @@ public class IncidentController {
             relatedTransaction, relatedLogs));
     }
 
+    @Operation(summary = "Create or escalate incident", description = "Creates a new incident ticket or escalates an existing alert with investigation notes and severity.")
     @PostMapping
     @Transactional
     public ResponseEntity<IncidentDTO> createIncident(@RequestBody CreateIncidentRequest request, Authentication authentication) {
@@ -210,6 +218,7 @@ public class IncidentController {
         return ResponseEntity.status(HttpStatus.CREATED).body(IncidentDTO.from(saved));
     }
 
+    @Operation(summary = "Update incident lifecycle status", description = "Transitions incident between OPEN, INVESTIGATING, RESOLVED, and CLOSED states.")
     @PutMapping("/{id}/status")
     @Transactional
     public ResponseEntity<IncidentDTO> updateStatus(@PathVariable Long id, @RequestBody(required = false) Map<String, String> body,
@@ -238,6 +247,7 @@ public class IncidentController {
         return ResponseEntity.ok(IncidentDTO.from(incidentRepository.save(incident)));
     }
 
+    @Operation(summary = "Assign incident to engineer", description = "Assigns the incident ticket to a specific active staff member with ALERTS_MANAGE rights.")
     @PutMapping("/{id}/assign")
     @Transactional
     public ResponseEntity<IncidentDTO> assignIncident(@PathVariable Long id, @RequestBody(required = false) Map<String, String> body,
@@ -253,6 +263,7 @@ public class IncidentController {
         return ResponseEntity.ok(IncidentDTO.from(incidentRepository.save(incident)));
     }
 
+    @Operation(summary = "Append investigation note", description = "Chronologically appends an investigation audit note with timestamp and operator attribution.")
     @PostMapping("/{id}/notes")
     @Transactional
     public ResponseEntity<IncidentDTO> appendNote(@PathVariable Long id, @RequestBody(required = false) Map<String, String> body,

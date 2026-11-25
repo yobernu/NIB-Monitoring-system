@@ -4,6 +4,8 @@ import com.nibbank.monitor.entity.LogLevel;
 import com.nibbank.monitor.entity.ServerNode;
 import com.nibbank.monitor.repository.LogEntryRepository;
 import com.nibbank.monitor.repository.ServerNodeRepository;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
@@ -16,6 +18,7 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/servers")
 @PreAuthorize("hasAuthority('LOGS_VIEW')")
+@Tag(name = "Server Topology & Health", description = "Monitor core banking nodes, telemetry heartbeats, hardware utilization, and manual node status overrides.")
 public class ServerController {
 
     private final ServerNodeRepository serverNodeRepository;
@@ -32,11 +35,13 @@ public class ServerController {
      * reconciled with the stored rows by {@code ServerStatsReconciler}, so listing nodes costs one query
      * instead of one COUNT over the logs table per node.
      */
+    @Operation(summary = "List all server nodes", description = "Returns registered banking server nodes with current health status, IP, environment, format, and cached log counters.")
     @GetMapping
     public ResponseEntity<List<ServerNode>> getAllServers() {
         return ResponseEntity.ok(serverNodeRepository.findAllByOrderByCreatedAtAsc());
     }
 
+    @Operation(summary = "Get server details by name", description = "Retrieves technical metadata, log format, environment, and heartbeat for a single banking node.")
     @GetMapping("/{name}")
     public ResponseEntity<ServerNode> getServerByName(@PathVariable String name) {
         return serverNodeRepository.findByName(name)
@@ -44,6 +49,7 @@ public class ServerController {
             .orElse(ResponseEntity.notFound().build());
     }
 
+    @Operation(summary = "Override server health status", description = "Manual override by operators to toggle server status between ONLINE, DEGRADED, and OFFLINE.")
     @PostMapping("/{name}/status")
     @PreAuthorize("hasAuthority('SERVERS_MANAGE')")
     public ResponseEntity<ServerNode> updateServerStatus(
@@ -64,6 +70,7 @@ public class ServerController {
             .orElse(ResponseEntity.notFound().build());
     }
 
+    @Operation(summary = "Server log count statistics", description = "Returns total log and error counters for a specific node.")
     @GetMapping("/{name}/stats")
     public ResponseEntity<Map<String, Object>> getServerStats(@PathVariable String name) {
         return serverNodeRepository.findByName(name)
@@ -88,6 +95,7 @@ public class ServerController {
         "^(?=.{1,45}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$");
     private static final org.slf4j.Logger securityAudit = org.slf4j.LoggerFactory.getLogger("SECURITY_AUDIT");
 
+    @Operation(summary = "Register new server node", description = "Admin endpoint to register a new banking server node into the monitoring topology.")
     @PostMapping
     @PreAuthorize("hasRole('ADMIN')")
     @org.springframework.transaction.annotation.Transactional
@@ -109,6 +117,7 @@ public class ServerController {
         return ResponseEntity.status(org.springframework.http.HttpStatus.CREATED).body(saved);
     }
 
+    @Operation(summary = "Update server node configuration", description = "Admin endpoint to update node display name, IP, environment, format, or description.")
     @PutMapping("/{name}")
     @PreAuthorize("hasRole('ADMIN')")
     @org.springframework.transaction.annotation.Transactional
@@ -129,6 +138,7 @@ public class ServerController {
     }
 
     /** Only nodes without stored logs can be removed (logs keep their origin attribution). */
+    @Operation(summary = "Delete server node", description = "Admin endpoint to remove an empty server node (nodes with existing logs cannot be deleted).")
     @DeleteMapping("/{name}")
     @PreAuthorize("hasRole('ADMIN')")
     @org.springframework.transaction.annotation.Transactional
@@ -144,6 +154,7 @@ public class ServerController {
     }
 
     /** Utilisation pushed by the node's metrics agent (see deploy/node-metrics-agent.sh). */
+    @Operation(summary = "Push server hardware metrics", description = "Agent ingestion endpoint for CPU, memory, and disk utilization telemetry.")
     @PutMapping("/{name}/metrics")
     @PreAuthorize("hasAuthority('SERVERS_MANAGE')")
     @org.springframework.transaction.annotation.Transactional

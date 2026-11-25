@@ -12,6 +12,9 @@ import com.nibbank.monitor.security.JwtTokenProvider;
 import com.nibbank.monitor.security.LoginAttemptService;
 import com.nibbank.monitor.security.PasswordPolicy;
 import com.nibbank.monitor.util.LogSanitizer;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirements;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
@@ -41,6 +44,7 @@ import java.util.Set;
  */
 @RestController
 @RequestMapping("/api/auth")
+@Tag(name = "Authentication & Session", description = "Endpoints for staff authentication, session introspection, and credential management.")
 public class AuthController {
 
     private static final Logger securityAudit = LoggerFactory.getLogger("SECURITY_AUDIT");
@@ -67,6 +71,11 @@ public class AuthController {
         this.simulationEnabled = simulationEnabled;
     }
 
+    @Operation(
+        summary = "Staff authentication",
+        description = "Authenticates banking staff with username and password, returning a signed JWT Bearer token, granted roles, and permissions."
+    )
+    @SecurityRequirements // Public endpoint — no token required
     @PostMapping("/login")
     @Transactional
     public ResponseEntity<AuthResponse> login(@Valid @RequestBody LoginRequest request, HttpServletRequest httpRequest) {
@@ -98,6 +107,7 @@ public class AuthController {
         return ResponseEntity.ok(toResponse(user, tokenProvider.generateToken(user.getUsername())));
     }
 
+    @Operation(summary = "Get current authenticated staff profile", description = "Returns full profile, assigned roles, and de-duplicated permissions for the calling staff member.")
     @GetMapping("/me")
     @PreAuthorize("isAuthenticated()")
     @Transactional(readOnly = true)
@@ -107,6 +117,7 @@ public class AuthController {
     }
 
     /** Self-service password change; returns a fresh token because all earlier tokens are revoked. */
+    @Operation(summary = "Change own password", description = "Allows the logged-in staff member to change their password adhering to corporate complexity rules. Revokes previous tokens.")
     @PutMapping("/password")
     @PreAuthorize("isAuthenticated()")
     @Transactional

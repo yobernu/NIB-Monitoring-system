@@ -5,6 +5,8 @@ import com.nibbank.monitor.entity.IngestionJob;
 import com.nibbank.monitor.exception.ApiException;
 import com.nibbank.monitor.service.ingestion.IngestionJobService;
 import com.nibbank.monitor.util.PageRequests;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.data.domain.Page;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -18,6 +20,7 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/ingestion/jobs")
 @PreAuthorize("hasAuthority('SERVERS_MANAGE')")
+@Tag(name = "Ingestion Batch Jobs", description = "Monitor progress, throughput, and status of background log file parsing jobs.")
 public class IngestionJobController {
 
     private final IngestionJobService jobService;
@@ -26,6 +29,7 @@ public class IngestionJobController {
         this.jobService = jobService;
     }
 
+    @Operation(summary = "List background ingestion jobs", description = "Paginated list of asynchronous file ingestion jobs with status filtering (QUEUED, RUNNING, COMPLETED, FAILED).")
     @GetMapping
     public ResponseEntity<Map<String, Object>> list(@RequestParam(defaultValue = "0") int page,
                                                     @RequestParam(defaultValue = "20") int size,
@@ -48,6 +52,7 @@ public class IngestionJobController {
         return ResponseEntity.ok(body);
     }
 
+    @Operation(summary = "Get ingestion job progress", description = "Retrieves real-time processing progress, line counts, error counts, and execution status for a specific job.")
     @GetMapping("/{id}")
     public ResponseEntity<IngestionJobDTO> get(@PathVariable Long id) {
         return ResponseEntity.ok(IngestionJobDTO.from(jobService.get(id)));

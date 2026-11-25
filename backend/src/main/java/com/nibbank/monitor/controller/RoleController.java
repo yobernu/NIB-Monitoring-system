@@ -5,6 +5,8 @@ import com.nibbank.monitor.entity.Permission;
 import com.nibbank.monitor.entity.Role;
 import com.nibbank.monitor.repository.PermissionRepository;
 import com.nibbank.monitor.repository.RoleRepository;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,6 +19,7 @@ import java.util.stream.Collectors;
 @RestController
 @RequestMapping("/api/roles")
 @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
+@Tag(name = "Role-Based Access Control", description = "Dynamic RBAC role authoring, permission catalog introspection, and permission assignments.")
 public class RoleController {
 
     /** Roles seeded by the platform; they can be edited (except ROLE_ADMIN's permissions) but never deleted. */
@@ -35,6 +38,7 @@ public class RoleController {
         this.permissionRepository = permissionRepository;
     }
 
+    @Operation(summary = "List all RBAC roles", description = "Retrieves all dynamic and built-in security roles with their assigned granular permissions.")
     @GetMapping
     @Transactional(readOnly = true)
     public ResponseEntity<List<Map<String, Object>>> getAllRoles() {
@@ -54,11 +58,13 @@ public class RoleController {
         return ResponseEntity.ok(response);
     }
 
+    @Operation(summary = "List all system permissions", description = "Returns the master catalog of permissions (LOGS_VIEW, LOGS_EXPORT, SERVERS_MANAGE, PII_DECRYPT, ALERTS_MANAGE, CHAT_ACCESS).")
     @GetMapping("/permissions")
     public ResponseEntity<List<Permission>> getAllPermissions() {
         return ResponseEntity.ok(permissionRepository.findAll());
     }
 
+    @Operation(summary = "Create custom RBAC role", description = "Creates a new dynamic role and attaches selected permissions.")
     @PostMapping
     @Transactional
     public ResponseEntity<?> createRole(@Valid @RequestBody CreateRoleRequest request) {
@@ -119,6 +125,7 @@ public class RoleController {
         return ResponseEntity.ok(response);
     }
 
+    @Operation(summary = "Update role permissions", description = "Updates description and attached permissions for an existing role (ROLE_ADMIN permissions are immutable).")
     @PutMapping("/{id}")
     @Transactional
     public ResponseEntity<Map<String, Object>> updateRole(@PathVariable Long id,
@@ -146,6 +153,7 @@ public class RoleController {
         return ResponseEntity.ok(toMap(saved));
     }
 
+    @Operation(summary = "Delete custom role", description = "Deletes a custom role (built-in roles and roles currently assigned to staff cannot be deleted).")
     @DeleteMapping("/{id}")
     @Transactional
     public ResponseEntity<Void> deleteRole(@PathVariable Long id, org.springframework.security.core.Authentication authentication) {

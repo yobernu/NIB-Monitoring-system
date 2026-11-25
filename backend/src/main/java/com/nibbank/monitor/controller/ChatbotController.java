@@ -1,6 +1,8 @@
 package com.nibbank.monitor.controller;
 
 import com.nibbank.monitor.service.ChatbotService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -10,6 +12,7 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/chat")
 @org.springframework.security.access.prepost.PreAuthorize("hasAuthority('CHAT_ACCESS')")
+@Tag(name = "AI Chatbot Assistant", description = "Query transaction traces, server nodes, recent errors, and stats through the interactive assistant.")
 public class ChatbotController {
 
     private final ChatbotService chatbotService;
@@ -18,6 +21,7 @@ public class ChatbotController {
         this.chatbotService = chatbotService;
     }
 
+    @Operation(summary = "Ask AI Telemetry Assistant", description = "Dispatches natural-language operational inquiries (e.g. 'trace TX-NIB-10001', 'show server status', 'top recent errors'). Replies have customer PII automatically masked.")
     @PostMapping
     public ResponseEntity<Map<String, Object>> queryChatbot(
             @RequestBody Map<String, String> payload,

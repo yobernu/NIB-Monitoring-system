@@ -43,7 +43,7 @@ import java.util.List;
 public class SecurityConfig {
 
     static final String CONTENT_SECURITY_POLICY =
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; "
         + "font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; "
         + "form-action 'self'; frame-ancestors 'none'";
 
@@ -102,6 +102,17 @@ public class SecurityConfig {
             )
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
+                // OpenAPI 3.0 / Swagger UI documentation endpoints (RAD / FR / Developer Portal)
+                .requestMatchers(
+                    "/api/docs",
+                    "/api/docs/**",
+                    "/api/swagger-ui",
+                    "/api/swagger-ui/**",
+                    "/swagger-ui.html",
+                    "/swagger-ui/**",
+                    "/v3/api-docs",
+                    "/v3/api-docs/**"
+                ).permitAll()
                 .requestMatchers("/error").permitAll()
                 .requestMatchers("/api/**").authenticated()
                 // Probes for monitoring / the reverse proxy: status only; component details for admins

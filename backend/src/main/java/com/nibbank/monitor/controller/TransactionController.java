@@ -4,6 +4,8 @@ import com.nibbank.monitor.controller.dto.LogEntryDTO;
 import com.nibbank.monitor.controller.dto.TransactionTraceDTO;
 import com.nibbank.monitor.exception.ApiException;
 import com.nibbank.monitor.util.PageRequests;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.security.access.prepost.PreAuthorize;
 import java.util.Locale;
 import java.util.Set;
@@ -29,6 +31,7 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/transactions")
 @PreAuthorize("hasAuthority('LOGS_VIEW')")
+@Tag(name = "Transaction Correlation", description = "Multi-hop payment journey tracing, per-hop latency measurement, and linked log exploration.")
 public class TransactionController {
 
     private static final Set<String> SORTABLE = Set.of("startTime", "endTime", "status", "totalLatencyMs", "amount", "transactionId", "id");
@@ -52,6 +55,7 @@ public class TransactionController {
         this.logEntryRepository = logEntryRepository;
     }
 
+    @Operation(summary = "List correlated transactions", description = "Paginated list of transactions with status filtering, multi-attribute search, and per-hop latency summaries.")
     @GetMapping
     public ResponseEntity<Map<String, Object>> getTransactions(
             @RequestParam(required = false) String status,
@@ -98,6 +102,7 @@ public class TransactionController {
         return ResponseEntity.ok(res);
     }
 
+    @Operation(summary = "Get transaction trace by ID", description = "Retrieves end-to-end multi-hop trace breakdown including each hop sequence, node name, duration, and execution status.")
     @GetMapping("/{txId}")
     public ResponseEntity<TransactionTraceDTO> getTransactionByTxId(@PathVariable String txId) {
         return traceRepository.findByTransactionId(txId)
@@ -105,6 +110,7 @@ public class TransactionController {
             .orElseThrow(() -> ApiException.notFound("Transaction not found"));
     }
 
+    @Operation(summary = "Get raw logs linked to transaction", description = "Fetches all atomic log entries originating across all monitored banking servers that share the specified transaction ID.")
     @GetMapping("/{txId}/logs")
     public ResponseEntity<List<LogEntryDTO>> getCorrelatedLogsForTransaction(@PathVariable String txId) {
         Specification<LogEntry> spec = (root, query, cb) -> cb.equal(root.get("transactionId"), txId.trim());
@@ -116,12 +122,14 @@ public class TransactionController {
     }
 
     /** Dashboard trend: transaction outcomes and average latency per hour (24h) or day (7d / 30d). */
+    @Operation(summary = "Transaction outcomes time series", description = "Time-series success/failure volumes and average end-to-end latency for dashboard charting.")
     @GetMapping("/stats/timeseries")
     public ResponseEntity<com.nibbank.monitor.service.TelemetryTrendService.Series<com.nibbank.monitor.service.TelemetryTrendService.TxPoint>> getTransactionTimeseries(
             @RequestParam(defaultValue = "24h") String range) {
         return ResponseEntity.ok(trendService.transactionOutcomes(com.nibbank.monitor.service.TelemetryTrendService.Range.parse(range)));
     }
 
+    @Operation(summary = "Transaction performance statistics", description = "Aggregated count of total transactions, success rates, failure ratios, and average multi-hop turnaround time.")
     @GetMapping("/stats")
     public ResponseEntity<Map<String, Object>> getTransactionStats() {
         return ResponseEntity.ok(statsService.transactionStats());
