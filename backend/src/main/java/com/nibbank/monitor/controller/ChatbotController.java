@@ -12,7 +12,7 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/chat")
 @org.springframework.security.access.prepost.PreAuthorize("hasAuthority('CHAT_ACCESS')")
-@Tag(name = "AI Chatbot Assistant", description = "Query transaction traces, server nodes, recent errors, and stats through the interactive assistant.")
+@Tag(name = "Operations Assistant", description = "Rule-based assistant (not AI) for transaction traces, node status, recent errors, statistics and response-code explanations.")
 public class ChatbotController {
 
     private final ChatbotService chatbotService;
@@ -21,7 +21,7 @@ public class ChatbotController {
         this.chatbotService = chatbotService;
     }
 
-    @Operation(summary = "Ask AI Telemetry Assistant", description = "Dispatches natural-language operational inquiries (e.g. 'trace TX-NIB-10001', 'show server status', 'top recent errors'). Replies have customer PII automatically masked.")
+    @Operation(summary = "Ask the operations assistant", description = "Matches the question against fixed rules (e.g. 'trace FT26208HRF1H', 'show server status', 'explain code 51') and answers from stored telemetry. Replies are PII-masked and limited to what the caller's permissions allow.")
     @PostMapping
     public ResponseEntity<Map<String, Object>> queryChatbot(
             @RequestBody Map<String, String> payload,

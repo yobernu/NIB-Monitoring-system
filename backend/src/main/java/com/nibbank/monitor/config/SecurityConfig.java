@@ -35,6 +35,8 @@ import java.util.List;
  *       never cookies, so browsers cannot attach credentials cross-site.</li>
  *   <li>CORS origins come from configuration (empty in production: the SPA is served same-origin).</li>
  *   <li>Hardened response headers: CSP, frame denial, HSTS (HTTPS only), no-referrer, permissions policy.</li>
+ *   <li>API documentation ({@code /docs}, {@code /v3/api-docs}) lives outside {@code /api/**}, is served only
+ *       when the dev or uat profile enables springdoc, and gets the same strict CSP as the application.</li>
  * </ul>
  */
 @Configuration
@@ -43,7 +45,7 @@ import java.util.List;
 public class SecurityConfig {
 
     static final String CONTENT_SECURITY_POLICY =
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; "
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
         + "font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; "
         + "form-action 'self'; frame-ancestors 'none'";
 
@@ -102,17 +104,6 @@ public class SecurityConfig {
             )
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
-                // OpenAPI 3.0 / Swagger UI documentation endpoints (RAD / FR / Developer Portal)
-                .requestMatchers(
-                    "/api/docs",
-                    "/api/docs/**",
-                    "/api/swagger-ui",
-                    "/api/swagger-ui/**",
-                    "/swagger-ui.html",
-                    "/swagger-ui/**",
-                    "/v3/api-docs",
-                    "/v3/api-docs/**"
-                ).permitAll()
                 .requestMatchers("/error").permitAll()
                 .requestMatchers("/api/**").authenticated()
                 // Probes for monitoring / the reverse proxy: status only; component details for admins

@@ -21,7 +21,10 @@ class HttpHardeningTest extends AbstractIntegrationTest {
             var res = r.getResponse();
             assertNotNull(res.getHeader("Content-Security-Policy"));
             assertTrue(res.getHeader("Content-Security-Policy").contains("frame-ancestors 'none'"));
-            assertTrue(res.getHeader("Content-Security-Policy").contains("script-src 'self'"));
+            String scriptSrc = java.util.Arrays.stream(res.getHeader("Content-Security-Policy").split(";"))
+                .map(String::trim).filter(d -> d.startsWith("script-src")).findFirst().orElseThrow();
+            assertEquals("script-src 'self'", scriptSrc, "scripts from the same origin only, never inline");
+            assertFalse(res.getHeader("Content-Security-Policy").contains("https:"), "no wildcard https: origins");
             assertEquals("DENY", res.getHeader("X-Frame-Options"));
             assertEquals("nosniff", res.getHeader("X-Content-Type-Options"));
             assertEquals("no-referrer", res.getHeader("Referrer-Policy"));

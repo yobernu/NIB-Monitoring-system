@@ -274,7 +274,7 @@ public class LogController {
         return ResponseEntity.ok(unmasked);
     }
 
-    @Operation(summary = "Log statistics summary", description = "Returns aggregated counts of total logs, error logs, online vs historical ratios, and per-server breakdowns.")
+    @Operation(summary = "Log statistics summary", description = "Counts of stored log lines by level and by mode (online/historical) plus the number of unacknowledged alerts; cached for a few seconds.")
     @GetMapping("/stats")
     @PreAuthorize("hasAuthority('LOGS_VIEW')")
     public ResponseEntity<Map<String, Object>> getStats() {
@@ -294,7 +294,7 @@ public class LogController {
      * FR-7.3 pipeline self-test. Injects synthetic telemetry, so it is disabled unless
      * {@code nib.features.simulation-enabled=true} and requires SERVERS_MANAGE.
      */
-    @Operation(summary = "Simulate live banking transaction", description = "Generates and injects a 3-hop payment (SuperApp -> WSO2 -> T24) into live telemetry for testing.")
+    @Operation(summary = "Simulate live banking transaction", description = "Pipeline self-test: injects a synthetic 3-hop payment (SuperApp -> WSO2 -> T24). Returns 404 unless nib.features.simulation-enabled is true (never in production).")
     @PostMapping("/simulate")
     @PreAuthorize("hasAuthority('SERVERS_MANAGE')")
     public ResponseEntity<Map<String, Object>> simulateLiveLogStream(Authentication authentication) {

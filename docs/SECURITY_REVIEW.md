@@ -100,7 +100,7 @@ Expected result per role: ✓ allowed, ✗ `403`. Every `/api/**` request withou
 | :--- | :--- | :--- | :---: |
 | 7.1 | Headers: CSP `default-src 'self'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, HSTS, Permissions-Policy | `HttpHardeningTest.securityHeaders` | [ ] |
 | 7.2 | Uniform JSON errors, no stack traces or internals | `HttpHardeningTest`, `AuthApiTest` (error shape) | [ ] |
-| 7.3 | Only health/info exposed under `/actuator`; health details for administrators only; OpenAPI disabled outside dev | `OperationsEndpointsTest`; runbook smoke tests 1, 2, 6 | [ ] |
+| 7.3 | Only health/info exposed under `/actuator`; health details for administrators only; OpenAPI (`/docs`, `/v3/api-docs`) served only with the dev/uat profiles, outside `/api/**`, under the strict CSP, and refused at start-up in production | `OperationsEndpointsTest`, `ApiDocumentationTest`, `ProductionSafetyValidatorTest.apiDocumentationOnlyWithUatProfile`; runbook smoke tests 1, 2, 6 | [ ] |
 | 7.4 | Application listens on 127.0.0.1 only; TLS 1.2+ at nginx with the bank certificate; HTTP redirected | **manual** (`ss -ltnp`, `testssl.sh` or the bank's TLS scanner) | [ ] |
 | 7.5 | CORS disabled (same origin) in production | **manual:** `NIB_CORS_ALLOWED_ORIGINS` empty | [ ] |
 | 7.6 | Client IP in the audit comes only from the trusted proxy (`NIB_FORWARD_HEADERS_STRATEGY=native`) | **manual** | [ ] |

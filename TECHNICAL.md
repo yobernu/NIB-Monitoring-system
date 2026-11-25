@@ -268,7 +268,7 @@ Node names match `^[a-z0-9][a-z0-9-]{2,63}$` and cannot be renamed.
 | `/actuator/health` | public (status only); component details for administrators | db, diskSpace, logWatcher, ingestion |
 | `/actuator/health/liveness`, `/actuator/health/readiness` | public | Probes |
 | `/actuator/info` | public | Name, version |
-| `/swagger-ui.html`, `/v3/api-docs` | dev profile only | OpenAPI |
+| `/docs` (Swagger UI), `/v3/api-docs` (OpenAPI JSON) | `dev` and `uat` profiles only (`SPRING_PROFILES_ACTIVE=prod,uat` for UAT); refused in production by `ProductionSafetyValidator` | OpenAPI |
 
 ---
 

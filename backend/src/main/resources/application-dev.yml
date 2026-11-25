@@ -29,11 +29,9 @@ nib:
     cors:
       allowed-origins: http://localhost:5173,http://localhost:5174,http://127.0.0.1:5173,http://127.0.0.1:5174
 
-# API documentation for developers: /api/docs and /v3/api-docs
+# API documentation for developers: Swagger UI at /docs, OpenAPI description at /v3/api-docs
 springdoc:
   api-docs:
     enabled: true
-    path: /v3/api-docs
   swagger-ui:
     enabled: true
-    path: /api/docs

@@ -203,19 +203,24 @@ info:
     description: Log monitoring and transaction correlation
     version: '@project.version@'
 
-# OpenAPI description / Swagger UI (Interactive API documentation at /api/docs)
+# OpenAPI description (/v3/api-docs) and Swagger UI (/docs).
+# OFF here and therefore in production: the API map is not published there (ProductionSafetyValidator
+# refuses to start with it on). Enabled by the dev and uat profiles only.
 springdoc:
   api-docs:
-    enabled: ${SPRINGDOC_API_DOCS_ENABLED:true}
+    enabled: false
     path: /v3/api-docs
   swagger-ui:
-    enabled: ${SPRINGDOC_SWAGGER_UI_ENABLED:true}
-    path: /api/docs
+    enabled: false
+    path: /docs
     operations-sorter: method
     tags-sorter: alpha
     try-it-out-enabled: true
-    persist-authorization: true
+    # The token typed into "Authorize" stays in memory; it is never copied to browser storage
+    persist-authorization: false
     display-request-duration: true
+    # No calls to the public swagger.io validator from inside the bank network
+    validator-url: none
 
 logging:
   level:

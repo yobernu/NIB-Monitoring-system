@@ -73,6 +73,12 @@ public class ProductionSafetyValidator implements BeanFactoryPostProcessor, Envi
         if (!env.getProperty("spring.flyway.clean-disabled", Boolean.class, true)) {
             problems.add("spring.flyway.clean-disabled must stay true (flyway clean drops every table)");
         }
+        // springdoc publishes the full API map when its properties are absent, so "missing" counts as enabled
+        boolean apiDocs = env.getProperty("springdoc.api-docs.enabled", Boolean.class, true)
+            || env.getProperty("springdoc.swagger-ui.enabled", Boolean.class, true);
+        if (apiDocs && !env.acceptsProfiles(Profiles.of("uat"))) {
+            problems.add("API documentation (springdoc) must be disabled in production; it is allowed only with the uat profile");
+        }
         if (!problems.isEmpty()) {
             throw new IllegalStateException("Unsafe production configuration: " + String.join("; ", problems));
         }

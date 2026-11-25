@@ -129,7 +129,7 @@ public class TransactionController {
         return ResponseEntity.ok(trendService.transactionOutcomes(com.nibbank.monitor.service.TelemetryTrendService.Range.parse(range)));
     }
 
-    @Operation(summary = "Transaction performance statistics", description = "Aggregated count of total transactions, success rates, failure ratios, and average multi-hop turnaround time.")
+    @Operation(summary = "Transaction performance statistics", description = "Counts of transactions by status (total, success, failed, in progress), the number of stored hops, and the average end-to-end latency of the last 24 hours.")
     @GetMapping("/stats")
     public ResponseEntity<Map<String, Object>> getTransactionStats() {
         return ResponseEntity.ok(statsService.transactionStats());

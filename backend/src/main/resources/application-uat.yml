@@ -1,0 +1,11 @@
+# =====================================================================================
+# UAT add-on profile. Run UAT exactly like production plus this profile:
+#   SPRING_PROFILES_ACTIVE=prod,uat
+# It only publishes the API documentation (Swagger UI at /docs, OpenAPI at /v3/api-docs) for
+# testers and integrators. All production safety checks still apply. Never use it in production.
+# =====================================================================================
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true

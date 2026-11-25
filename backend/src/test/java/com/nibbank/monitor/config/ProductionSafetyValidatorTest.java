@@ -13,7 +13,25 @@ class ProductionSafetyValidatorTest {
     private MockEnvironment prodEnv(String jwt, String aes) {
         return new MockEnvironment()
             .withProperty("nib.security.jwt.secret", jwt)
-            .withProperty("nib.security.aes.master-key", aes);
+            .withProperty("nib.security.aes.master-key", aes)
+            .withProperty("springdoc.api-docs.enabled", "false")
+            .withProperty("springdoc.swagger-ui.enabled", "false");
+    }
+
+    @org.junit.jupiter.api.Test
+    @org.junit.jupiter.api.DisplayName("API documentation is refused in production (also when the property is missing) and allowed with uat")
+    void apiDocumentationOnlyWithUatProfile() {
+        var enabled = prodEnv(STRONG_JWT, STRONG_AES).withProperty("springdoc.swagger-ui.enabled", "true");
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> new ProductionSafetyValidator(enabled).validate());
+        assertTrue(e.getMessage().contains("springdoc"));
+
+        var missing = new MockEnvironment().withProperty("nib.security.jwt.secret", STRONG_JWT).withProperty("nib.security.aes.master-key", STRONG_AES);
+        assertThrows(IllegalStateException.class, () -> new ProductionSafetyValidator(missing).validate(),
+            "springdoc defaults to enabled when unconfigured");
+
+        var uat = prodEnv(STRONG_JWT, STRONG_AES).withProperty("springdoc.api-docs.enabled", "true").withProperty("springdoc.swagger-ui.enabled", "true");
+        uat.setActiveProfiles("prod", "uat");
+        assertDoesNotThrow(() -> new ProductionSafetyValidator(uat).validate());
     }
 
     @Test

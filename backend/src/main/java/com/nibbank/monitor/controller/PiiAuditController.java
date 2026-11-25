@@ -27,7 +27,7 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/audit/pii")
 @PreAuthorize("hasAuthority('PII_DECRYPT')")
-@Tag(name = "PII Compliance Audit", description = "Query immutable compliance audit trails of customer account/phone decryption events.")
+@Tag(name = "PII Compliance Audit", description = "Query the append-only audit ledger of customer account/phone unmasking events.")
 public class PiiAuditController {
 
     private final PiiAuditLogRepository auditLogRepository;
@@ -44,7 +44,7 @@ public class PiiAuditController {
         }
     }
 
-    @Operation(summary = "Search PII unmasking audit trail", description = "Immutable audit ledger of every sensitive customer PII decryption event, including operator, timestamp, justification, and client IP.")
+    @Operation(summary = "Search PII unmasking audit trail", description = "Append-only ledger of every customer PII unmasking, with operator, time, masked justification and client IP.")
     @GetMapping
     public ResponseEntity<Map<String, Object>> getAuditLogs(
             @RequestParam(defaultValue = "0") int page,

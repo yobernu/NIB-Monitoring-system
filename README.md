@@ -40,7 +40,7 @@ Version 1.0.0 — **pre-production, pending UAT sign-off** (see `docs/UAT_PLAN.m
 
 ### Local development (dev profile)
 
-`mvn spring-boot:run` activates the `dev` profile automatically: local MySQL (`root/root` unless overridden), public development secrets, demo personas, simulation enabled, CORS for the Vite dev server, and the API description at `/swagger-ui.html`.
+`mvn spring-boot:run` activates the `dev` profile automatically: local MySQL (`root/root` unless overridden), public development secrets, demo personas, simulation enabled, CORS for the Vite dev server, and the API documentation at `/docs` (OpenAPI JSON at `/v3/api-docs`; also available on UAT with `SPRING_PROFILES_ACTIVE=prod,uat`, never in production).
 
 ```bash
 # Terminal 1: backend on :8080

@@ -65,5 +65,7 @@ class OperationsEndpointsTest extends AbstractIntegrationTest {
         var res = mvc.perform(get("/v3/api-docs").with(as("admin"))).andReturn().getResponse();
         assertNotEquals(200, res.getStatus(), "API description exposed: " + res.getContentAsString());
         assertNotEquals(200, statusOf(get("/swagger-ui/index.html")));
+        assertNotEquals(200, statusOf(get("/docs")));
+        assertNotEquals(302, statusOf(get("/docs")), "no redirect into a documentation UI");
     }
 }

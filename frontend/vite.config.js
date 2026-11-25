@@ -12,12 +12,24 @@ export default defineConfig({
         changeOrigin: true,
         secure: false,
       },
+      // API documentation (dev profile): Swagger UI at /docs, its assets under /swagger-ui
+      '/docs': {
+        target: 'http://localhost:8080',
+        changeOrigin: true,
+        secure: false,
+      },
       '/swagger-ui': {
         target: 'http://localhost:8080',
         changeOrigin: true,
         secure: false,
       },
       '/v3/api-docs': {
+        target: 'http://localhost:8080',
+        changeOrigin: true,
+        secure: false,
+      },
+      // Liveness probe used by the "backend unreachable" banner
+      '/actuator/health': {
         target: 'http://localhost:8080',
         changeOrigin: true,
         secure: false,
