@@ -108,8 +108,8 @@ class HttpHardeningTest extends AbstractIntegrationTest {
     @DisplayName("Upload rejects non-log file types")
     void uploadRejectsOtherFileTypes() throws Exception {
         var exe = new org.springframework.mock.web.MockMultipartFile("file", "payload.exe", "application/octet-stream", new byte[]{1, 2, 3});
-        assertEquals(400, statusOf(multipart("/api/logs/upload").file(exe).with(as("emeliya"))));
+        assertEquals(400, statusOf(multipart("/api/logs/upload").file(exe).param("serverName", "nib-superapp-srv01").with(as("emeliya"))));
         var html = new org.springframework.mock.web.MockMultipartFile("file", "x.html", "text/html", "<script>".getBytes());
-        assertEquals(400, statusOf(multipart("/api/logs/upload").file(html).with(as("emeliya"))));
+        assertEquals(400, statusOf(multipart("/api/logs/upload").file(html).param("serverName", "nib-superapp-srv01").with(as("emeliya"))));
     }
 }

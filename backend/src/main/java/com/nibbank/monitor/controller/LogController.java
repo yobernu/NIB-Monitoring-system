@@ -330,7 +330,7 @@ public class LogController {
      * The file is spooled and queued; 202 returns the job to follow on {@code /api/ingestion/jobs/{id}}.
      * 409 DUPLICATE_FILE when the same file is already ingested/queued for the node, 503 INGESTION_QUEUE_FULL.
      */
-    @Operation(summary = "Upload raw log file", description = "Multipart upload for offline .log/.txt files (up to 50MB) queued for asynchronous background ingestion into a specified server node.")
+    @Operation(summary = "Upload raw log file", description = "Multipart upload of a .log/.txt file (up to 50 MB) for a named, registered node (serverName is required); queued for background ingestion. 202 returns the job.")
     @PostMapping(value = "/upload", consumes = { "multipart/form-data" })
     @PreAuthorize("hasAuthority('SERVERS_MANAGE')")
     public ResponseEntity<Map<String, Object>> uploadLogFile(
@@ -347,9 +347,11 @@ public class LogController {
             throw ApiException.badRequest("Only .log and .txt files can be uploaded");
         }
 
-        String targetServer = (serverName != null && !serverName.isBlank() && !"ALL".equalsIgnoreCase(serverName.trim()))
-            ? serverName.trim()
-            : detectServerFromFilename(lowerName);
+        // The operator states the node: attribution is never guessed from a file name
+        if (serverName == null || serverName.isBlank() || "ALL".equalsIgnoreCase(serverName.trim())) {
+            throw ApiException.badRequest("Parameter 'serverName' is required: choose the node this file comes from");
+        }
+        String targetServer = serverName.trim();
         com.nibbank.monitor.entity.ServerNode node = serverNodeRepository.findByName(targetServer)
             .orElseThrow(() -> ApiException.badRequest("Unknown server node: " + LogSanitizer.clean(targetServer)));
 
@@ -364,13 +366,5 @@ public class LogController {
         res.put("message", "File accepted for ingestion into " + job.getServerName() + " (job #" + job.getId() + ")");
         res.put("job", com.nibbank.monitor.controller.dto.IngestionJobDTO.from(job));
         return ResponseEntity.status(org.springframework.http.HttpStatus.ACCEPTED).body(res);
-    }
-
-    private String detectServerFromFilename(String lower) {
-        if (lower.contains("superapp")) return "nib-superapp-srv01";
-        if (lower.contains("wso2") || lower.contains("esb")) return "nib-wso2-esb01";
-        if (lower.contains("t24") || lower.contains("core")) return "nib-t24-core01";
-        if (lower.contains("ethswitch") || lower.contains("ips") || lower.contains("gw")) return "nib-ethswitch-gw01";
-        return "nib-superapp-srv01";
     }
 }

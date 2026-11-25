@@ -324,22 +324,20 @@ class LogApiTest extends AbstractIntegrationTest {
         }
 
         @Test
-        void serverIsDetectedFromFilenameWhenNotGiven() throws Exception {
+        @DisplayName("The node must be named: no file-name guessing, no 'ALL', no unknown node")
+        void missingServerNameIs400() throws Exception {
             String wso2 = "[2026-10-01 10:00:00.000] [INFO] [nib-wso2-esb01] [Med] <TransactionId>TX-U-1</TransactionId>";
-            JsonNode b = body(mvc.perform(multipart("/api/logs/upload").file(file("wso2carbon.log", wso2)).with(as("emeliya")))
-                .andExpect(status().isAccepted()).andReturn());
-            assertEquals("nib-wso2-esb01", b.get("serverName").asText());
-
-            JsonNode b2 = body(mvc.perform(multipart("/api/logs/upload").file(file("t24_eod.log", "2026-10-01 10:00:00 [INFO] nib-t24-core01 Core: ok"))
-                .param("serverName", "ALL").with(as("emeliya"))).andReturn());
-            assertEquals("nib-t24-core01", b2.get("serverName").asText());
-            awaitJob(b.get("jobId").asLong(), "emeliya");
-            awaitJob(b2.get("jobId").asLong(), "emeliya");
+            MvcResult none = mvc.perform(multipart("/api/logs/upload").file(file("wso2carbon.log", wso2)).with(as("emeliya"))).andReturn();
+            assertEquals(400, none.getResponse().getStatus());
+            assertTrue(body(none).get("message").asText().contains("serverName"));
+            assertEquals(400, statusOf(multipart("/api/logs/upload").file(file("t24_eod.log", "x")).param("serverName", "ALL").with(as("emeliya"))));
+            assertEquals(400, statusOf(multipart("/api/logs/upload").file(file("t24_eod.log", "x")).param("serverName", "nib-unknown").with(as("emeliya"))));
+            assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM ingestion_jobs WHERE file_name IN ('wso2carbon.log', 't24_eod.log')", Long.class));
         }
 
         @Test
         void emptyFileIs400() throws Exception {
-            assertEquals(400, statusOf(multipart("/api/logs/upload").file(file("empty.log", "")).with(as("emeliya"))));
+            assertEquals(400, statusOf(multipart("/api/logs/upload").file(file("empty.log", "")).param("serverName", "nib-superapp-srv01").with(as("emeliya"))));
         }
 
         @Test
@@ -360,7 +358,7 @@ class LogApiTest extends AbstractIntegrationTest {
         @Test
         @DisplayName("Path-traversal file name is only a display name; content goes to a server-chosen spool file")
         void pathTraversalFilename() throws Exception {
-            JsonNode job = uploadAndWait(file("../../../../etc/passwd.log", TX_A_LINE), null, "emeliya");
+            JsonNode job = uploadAndWait(file("../../../../etc/passwd.log", TX_A_LINE), "nib-superapp-srv01", "emeliya");
             assertEquals("passwd.log", job.get("fileName").asText());
             assertEquals("nib-superapp-srv01", logRepo.findAll().get(0).getServerName());
         }
