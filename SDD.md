@@ -43,63 +43,75 @@ One executable JAR (`nib-monitor-1.0.0.jar`) contains the API and the built UI (
 
 ```mermaid
 sequenceDiagram
-    participant Src as Upload request / watcher
-    participant Job as IngestionJobService
-    participant Ing as LogIngestionService
-    participant W as IngestionChunkWriter (1 tx per chunk)
+    participant W as Folder watcher / upload
+    participant R as IngestionJobRegistry (node row lock)
+    participant D as IngestionDispatcher (DB queue)
+    participant J as IngestionJobRunner
+    participant S as EntryStream
+    participant C as IngestionChunkWriter (1 tx per chunk)
     participant DB as MySQL
-    Src->>Job: file (spooled / claimed), checksum
-    Job->>DB: ingestion_jobs row (QUEUED/RUNNING)
-    Job->>Ing: ingest(reader, resume point)
-    loop every 500 parsed lines
-        Ing->>Ing: sanitise, filter noise, parse
-        Ing->>W: chunk + absolute position
-        W->>DB: INSERT logs (batched) / correlate / alerts / node counters / job progress
-        DB-->>W: commit
+    W->>W: stable? route to node, inspect (links, size, binary, gzip), fingerprint
+    W->>R: claim (duplicate / continues earlier content / new)
+    R->>DB: ingestion_jobs row (CLAIMING → QUEUED after the atomic move)
+    D->>DB: QUEUED / due RETRYING → RUNNING (≤ 1 per node)
+    D->>J: run(job)
+    J->>S: bytes from the resume offset
+    loop every 500 kept entries
+        S->>S: lines → entries → redact → parse (node format) → noise filter
+        S->>C: chunk + entry-boundary position
+        C->>DB: INSERT logs / correlate / live alerts / node counters / job progress
     end
-    Job->>DB: COMPLETED or FAILED
+    J->>DB: COMPLETED · REJECTED · RETRYING · FAILED
+    J->>W: archive file (processed|failed|rejected/<node>/<job>_<name>)
 ```
 
-### 2.2 Line handling
-1. Decode as UTF-8 (malformed bytes replaced); strip a byte-order mark and control characters.
-2. Blank → ignored. Infrastructure noise → *filtered*. No parser accepts it → *skipped*.
-3. Values are clipped to their column sizes (`PreparedLine`); text fields to 16,000 characters.
+### 2.2 Entry handling (`service/ingestion`, `service/parser`)
+1. `ByteLineReader`: UTF-8 lines with exact byte offsets (LF, CRLF, CR; BOM skipped; invalid bytes replaced and counted; physical lines capped at 1 MiB).
+2. `LogEntryAssembler`: a time-stamp-led line starts an entry; following lines (stack frames, pretty-printed XML / JSON, SQL) belong to it (≤ 1,000 lines / 256 KiB). Lines before the first entry are counted as skipped. Control characters are stripped.
+3. `SecretRedactor`: password / PIN / OTP / CVV / token / API-key values and Authorization headers are replaced by `[REDACTED]` before parsing; counted per job.
+4. Node parser (`LogParserRegistry.forFormat`, no fallback): the node is authoritative for attribution (a server name in the line is ignored); time stamps are converted from the node's time zone; `PayloadFieldExtractor` reads business fields from the whole entry. An unreadable entry is skipped with a reason (`UNPARSEABLE_TIMESTAMP`, `UNRECOGNISED_FORMAT`).
+5. Preflight: no entry start in the first 2,000 lines, or none of the first 200 entries readable → `FormatMismatchException`, job REJECTED, nothing committed.
+6. Values are clipped to their column sizes (`PreparedLine`); text fields to 16,000 characters.
 
 ### 2.3 Noise filter
-`isInfrastructureNoise` drops ORM/EF Core diagnostics, .NET stack frames, SQL statements recognised structurally (for example `UPDATE <table> SET`, `SELECT <columns> … FROM`) and SQL fragments starting a line (`FROM`, `WHERE`, `JOIN`, …). A business message that merely contains "update" or "select" is kept.
+`InfrastructureNoiseFilter` decides on level, logger and the first message line: never drops WARN or worse; below WARN drops framework loggers (EF Core, ASP.NET Core, Microsoft.Extensions, System.Net.Http, LinqToDB) and ORM / SQL chatter recognised structurally (`UPDATE <table> SET`, `SELECT <columns> … FROM`, `Executed DbCommand`…). A per-node minimum level (INFO, WARN) drops lower levels. A business message that merely contains "update" or "select" is kept.
 
 ### 2.4 Failure handling
 
 | Situation | Behaviour |
 | :--- | :--- |
 | Lock wait, deadlock, concurrent trace creation | Chunk retried (3 attempts, short back-off) |
-| A line the database rejects | Chunk retried line by line; the bad line is skipped and counted; every line commits its own resume position |
-| Database unavailable | Job FAILED with a message; resubmitting the file continues from the last committed line |
-| Application shutdown | Worker stops between chunks; job stays RUNNING and resumes after restart |
-| Same file again for the same node | Upload `409 DUPLICATE_FILE`; watcher archives it as `DUPLICATE_*` |
+| An entry the database rejects | Chunk retried entry by entry; the bad entry is skipped and counted; every entry commits its own resume position |
+| Database unavailable | Job RETRYING with back-off 30 s, 1, 2 … 30 min; after 8 attempts FAILED + alert; a retry resumes after the last committed chunk |
+| File not in the node's format, node removed, gzip limits | Job REJECTED with a reason code; nothing stored |
+| Application crash / shutdown | Running jobs stop between chunks and are re-queued at start-up; interrupted claims are completed or undone; files in `processing/` without a job are taken again |
+| Same content again for the same node | Upload `409 DUPLICATE_FILE`; folder delivery → DUPLICATE job, file to `duplicates/` |
+| A longer copy of an earlier delivery | Continues after the earlier job's committed prefix (SHA-256 of the prefix) |
 
 ### 2.5 Jobs
-* Uploads: bounded queue (`nib.ingestion.max-queued-uploads`, default 20; `503` when full), single worker thread by default, spool files owner-only and deleted after the job.
-* Watcher: one pass at a time (fixed delay); interrupted claimed files are resumed first on the next pass.
-* Counters per job: `lines_read`, `ingested`, `filtered`, `skipped`, `processed_bytes`, progress percentage (bytes).
+* Statuses: CLAIMING, QUEUED, RUNNING, RETRYING, COMPLETED, FAILED, REJECTED, DUPLICATE. The database is the queue; `nib.ingestion.workers` threads (default 3), at most one running job per node.
+* Uploads: bounded (`nib.ingestion.max-queued-uploads`, default 20; `503` when full), spool files owner-only and deleted when the job ends.
+* Watcher: stability over two scans, routing by sub-folder or node file-name patterns, safety checks before the claim; per-node backlog snapshot for the status view and rules.
+* Counters per job: lines read, bytes processed (exact), stored, filtered, skipped, redacted, future-dated, back-filled errors; attempts, next retry, related jobs (duplicate of, continues, retry of).
+* Operator retry (`IngestionRetryService`): only FAILED or fixable REJECTED watcher jobs, only from their own archive inside a watch folder, re-inspected, as a new job pointing at the old one.
 
 ---
 
 ## 3. Correlation design
 
-* Key: `transaction_id`, unique and case-insensitive (column collation `utf8mb4_0900_ai_ci`; the Java maps use case-insensitive ordering to match).
-* Hop identity: (node, service). A hop spans from its earliest to its latest line, so out-of-order arrival yields the same result.
-* Enrichment: empty trace fields (accounts, names, banks, amount, IPS message ID) are filled from later lines; the execution status is always updated.
-* Status: FAILED on ERROR/CRITICAL or `RJCT`; SUCCESS on `ACSC`/`SETTLED` or when a terminal node (T24, EthSwitch) reports without failure; otherwise IN_PROGRESS.
+* Key: `transaction_id` (T24 FT reference preferred, else channel `TX-…`), unique and case-insensitive (column collation `utf8mb4_0900_ai_ci`; the Java maps use case-insensitive ordering to match).
+* Hop identity: (node, service). A hop spans from its earliest to its latest entry, so out-of-order arrival yields the same result. Hops are ranked by their first entry; the node profile's pipeline order only breaks ties.
+* Enrichment: empty trace fields (accounts, names, banks, amount, currency, IPS message ID) are filled from later entries; the channel is the earliest entry's channel (node profile). Response codes keep the decisive value (failure > success > first seen); the first reject reason is kept.
+* Status (`TraceStatusEvaluator`, from stored evidence only): failure code → FAILED; success code → SUCCESS; an ERROR/CRITICAL hop → FAILED; a final hop (node profile) → SUCCESS (IN_PROGRESS while its code is pending); otherwise IN_PROGRESS. `TraceTimeoutService` turns IN_PROGRESS traces with nothing new for the time-out (arrival time) into TIMED_OUT; new evidence re-evaluates them.
 * Latency formulas: [TECHNICAL.md §4.4](TECHNICAL.md#44-correlation-and-latency).
-* Hop order numbers (1 SuperApp, 2 WSO2, 3 EthSwitch, 4 T24, otherwise next) are labels only; latency uses timestamps.
 
 ---
 
 ## 4. Alerting and incident design
 
-* **Per-line alerts:** ERROR → HIGH, CRITICAL → CRITICAL, created in the same transaction as the line, description PII-masked.
-* **Rules engine** (`AlertRuleService`, every 60 s): burst (> 5 ERROR/CRITICAL on a node in 60 s; CRITICAL at twice the threshold), latency (trace > 3,500 ms, attributed to the slowest hop's node), node status (DEGRADED → HIGH, OFFLINE → CRITICAL), silence (no lines for N minutes; off by default). Each alert carries a rule key; a new alert is not raised while an unacknowledged alert with the same key exists or within the 15-minute cooldown.
+* **Log alerts:** a *live* ERROR / CRITICAL entry (time stamp no older than `nib.alerts.live-window-minutes` plus the node's delivery interval at arrival) whose own code is not a success raises HIGH / CRITICAL with rule key `LOG:<node>:<service>:<level>`, in the same transaction as the entry, PII-masked. Older (back-filled) failures are counted on the job and summarised by `BACKFILL:<job>` when it completes.
+* **Node status:** a live CRITICAL degrades an ONLINE node (`status_source = AUTO`); `NodeStatusService` returns it to ONLINE after `nib.nodes.recovery-quiet-minutes`. An operator's status (MANUAL) is never changed automatically.
+* **Rules** (every 60 s): burst (> 5 ERROR/CRITICAL on a node in 60 s), latency (> 3,500 ms, slowest hop's node), node status, global silence (no arrivals for N minutes; off by default), per-node SILENCE (no delivery for twice the expected interval), STUCK_FILE, DISK_LOW, TIMEOUT:<node>, INGESTION_FAILED / INGESTION_REJECTED. All go through `RuleAlertPublisher`: no new alert while an unacknowledged one with the same key exists or within the 15-minute cooldown.
 * **E-mail** (`AlertingService`): multipart HTML + text, HTML-escaped and masked, subject without line breaks; result recorded on the alert (`email_dispatched`, `dispatch_error`). Optional automatic dispatch for rule-raised CRITICAL alerts.
 * **Incidents:** created manually or by escalating an alert (once; the alert is acknowledged and linked). Status machine (enforced, 409 otherwise): OPEN ↔ INVESTIGATING; OPEN or INVESTIGATING → RESOLVED; RESOLVED → OPEN (reopen) or CLOSED; CLOSED terminal; same-state updates rejected. Assignment restricted to enabled users holding `ALERTS_MANAGE`. Notes are appended as `[timestamp - user] text`.
 

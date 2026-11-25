@@ -79,18 +79,19 @@ No demo or default credentials exist in production. The first administrator is c
 
 | ID | Requirement | Status | Implementation |
 | :--- | :--- | :--- | :--- |
-| FR-1.1 | Automatically ingest log files dropped into watched folders and archive them. | Implemented (changed) | `ScheduledLogWatcher` scans `NIB_LOG_WATCHER_DIRS` every 3 s for `.log`/`.txt`/`.csv`, flat (node detected from file name) or in per-node sub-folders (registered nodes only). A file unchanged for 2 s is checksummed, claimed by an atomic move to `processing/`, ingested as a tracked job and moved to `processed/` (or `failed/`). A file already ingested for that node is archived as `DUPLICATE_*` without re-ingesting. An interrupted file resumes after its last committed chunk. |
-| FR-1.2 | Operators can upload a log file for a node. | Implemented (changed) | `POST /api/logs/upload` (`SERVERS_MANAGE`), `.log`/`.txt`, ≤ 50 MB. Asynchronous: the file is copied to a private spool folder and the call returns `202` with a job ID; progress at `GET /api/ingestion/jobs/{id}`. The same file is refused for the same node (`409 DUPLICATE_FILE`); a full queue returns `503 INGESTION_QUEUE_FULL`. |
-| FR-1.3 | Parse the node formats. | Implemented | Strategy pattern (`LogParserRegistry`): pipe-delimited, XML/bracketed, standard/structured text. Lines no parser accepts are skipped and counted. |
-| FR-1.4 | Drop infrastructure noise. | Implemented | `LogIngestionService.isInfrastructureNoise`: ORM/EF Core chatter, structural SQL statements, .NET stack frames and SQL fragments. Business lines that merely contain words like "update" are kept. Filtered lines are counted per job. |
+| FR-1.1 | Automatically ingest log files dropped into watched folders and archive them. | Implemented (changed) | Folder watcher over `NIB_LOG_WATCHER_DIRS` (every 3 s). Files are routed to a node by sub-folder (`<watch>/<node>/…`, up to 4 levels) or, for flat files, by the node's file-name patterns; a file no node or several nodes claim is **rejected**, never attributed to a default node. A file is taken once size and modification time stop changing; `*.part`/`*.tmp`/dot files are left alone. Accepted: `.log`/`.txt`/`.csv`, rotated names and `.gz`. Refused with a reason (job status REJECTED, file moved to `rejected/`): links, hard links, binary, empty or oversized files, archives, decompression bombs, files not in the node's format. Same content again → DUPLICATE job (`duplicates/`); a grown copy of an earlier delivery continues after the content already stored. Jobs run on a database-backed queue (≤ 1 per node), retry transient database errors with back-off and resume after a crash; outcomes are archived per node as `processed\|failed\|rejected\|duplicates/<node>/<job>_<name>`. Operators follow and retry jobs on the **Ingestion** page. |
+| FR-1.2 | Operators can upload a log file for a node. | Implemented (changed) | `POST /api/logs/upload` (`SERVERS_MANAGE`), `.log`/`.txt`, ≤ 50 MB, **for a named node** (`serverName` required; the node is never guessed from the file name). Asynchronous: the file is copied to a private spool folder and the call returns `202` with a job ID. The same content is refused for the same node (`409 DUPLICATE_FILE`); a full queue returns `503 INGESTION_QUEUE_FULL`; a file in another format than the node's is REJECTED (`FORMAT_MISMATCH`) before anything is stored. |
+| FR-1.3 | Parse the node formats. | Implemented | One parser per node format, chosen by the node's registered format only — no cross-format fallback: pipe-delimited (SuperApp, NiB and NLog layouts), bracketed with XML/JSON payloads (WSO2 Carbon, EthSwitch), structured text (T24). Multi-line entries (stack traces, pretty-printed ISO 20022 / JSON) are assembled first. Business fields come from the whole entry (FT reference preferred, response codes, ISO 20022 reject reasons). Entries that cannot be read are **skipped and counted** with a reason; a time stamp is never replaced by "now". Secrets (passwords, PINs, OTPs, tokens, Authorization headers) are redacted before parsing and counted. The T24 grammar must be signed off on an anonymised production sample before go-live. |
+| FR-1.4 | Drop infrastructure noise. | Implemented (changed) | Decided per entry on level, logger and first message line: framework loggers (EF Core, ASP.NET Core, Microsoft.Extensions, System.Net.Http, LinqToDB) and structural SQL / ORM chatter below WARN are filtered; **WARN and worse are never dropped**. Optional per-node minimum level (e.g. drop DEBUG). Stack frames stay with their entry (exception details). Filtered entries are counted per job. |
 
 ### FR-2 Transaction correlation
 
 | ID | Requirement | Status | Implementation |
 | :--- | :--- | :--- | :--- |
-| FR-2.1 | Correlate lines across nodes by transaction ID. | Implemented | `TransactionCorrelationService.correlateAll` — one trace per transaction ID (case-insensitive, unique index), one hop per node + service. |
-| FR-2.2 | Per-hop and end-to-end latency. | Implemented | Derived from log timestamps only: hops ordered by their first line; first hop = its own processing time; later hops = time since the previous hop started; total = first to last line. No defaults or floors. |
-| FR-2.3 | Transactions view with search, status filter and hop timeline. | Implemented | Transactions page and detail dialog; `GET /api/transactions`, `/{txId}`, `/{txId}/logs`. |
+| FR-2.1 | Correlate lines across nodes by transaction ID. | Implemented | `TransactionCorrelationService.correlateAll` — one trace per transaction reference (T24 FT reference such as `FT26208HRF1H`, or channel `TX-…`; case-insensitive, unique index), one hop per node + service. |
+| FR-2.2 | Per-hop and end-to-end latency. | Implemented | Derived from log timestamps only (converted from each node's time zone): hops ranked by their first entry (the node's position in the payment path only breaks ties); first hop = its own processing time; later hops = time since the previous hop started; total = first to last entry. No defaults, floors or invented times. |
+| FR-2.3 | Transactions view with search, status filter and hop timeline. | Implemented | Transactions page and detail dialog; `GET /api/transactions`, `/{txId}`, `/{txId}/logs`. Search by reference prefix, IPS message ID, bank code, or exact account / phone (audited as a PII look-up). |
+| FR-2.4 | Transaction outcome. | Implemented | Decided from all stored evidence, independent of arrival order: an explicit failure code (ISO 8583 decline, ISO 20022 RJCT / reason) → FAILED; an explicit success code (00, ACSC…) → SUCCESS — a channel that logs a successful payment at ERROR level is classified by its code; an ERROR hop → FAILED; a final hop (core or switch) → SUCCESS; otherwise IN_PROGRESS. IN_PROGRESS with nothing new for `NIB_TRANSACTION_TIMEOUT_MINUTES` (15) becomes **TIMED_OUT** (one alert per node it stalled after) and returns to IN_PROGRESS if more hops arrive. Response codes and reject reasons are shown on the trace and its hops. |
 
 ### FR-3 Business filtering
 
@@ -119,7 +120,7 @@ No demo or default credentials exist in production. The first administrator is c
 
 | ID | Requirement | Status | Implementation |
 | :--- | :--- | :--- | :--- |
-| FR-6.1 | Detect anomalies and raise alerts. | Implemented (changed) | Every ERROR line raises a HIGH alert, every CRITICAL line a CRITICAL alert. A rules engine (every 60 s) adds: more than 5 ERROR/CRITICAL lines on one node within 60 s (CRITICAL at twice the threshold), transaction latency above 3,500 ms, node DEGRADED/OFFLINE, and optionally no logs from a node for N minutes. Rule alerts are de-duplicated with a 15-minute cooldown. Severity scale is `LOW / MEDIUM / HIGH / CRITICAL` (the original `CRITICAL / ERROR / WARNING / INFO` wording was not adopted). |
+| FR-6.1 | Detect anomalies and raise alerts. | Implemented (changed) | **Live** ERROR/CRITICAL entries (no older than 15 min plus the node's delivery interval at arrival) raise one alert per node, service and level while it is open (an entry whose own code says success is not a failure). Errors in back-filled files are counted and summarised by one alert per ingestion job. Rules every 60 s: more than 5 ERROR/CRITICAL entries on a node within 60 s, latency above 3,500 ms, node DEGRADED/OFFLINE, nodes silent for twice their expected delivery interval, stuck deliveries, low disk, timed-out transactions; failed and rejected deliveries alert when they happen. Alerts with the same rule key are not repeated while open or within the 15-minute cooldown. Severity scale `LOW / MEDIUM / HIGH / CRITICAL`. |
 | FR-6.2 | Paginated alerts with filters. | Implemented | `GET /api/alerts` (severity, acknowledged state, search). |
 | FR-6.3 | Acknowledge alerts. | Implemented | `POST /api/alerts/{id}/acknowledge`; the unacknowledged count drives the sidebar badge. |
 | FR-6.4 | Escalate to incidents; e-mail the operations desk. | Implemented | Incidents: OPEN → INVESTIGATING → RESOLVED → CLOSED (reopen allowed until CLOSED), assignment to staff with `ALERTS_MANAGE`, timestamped notes; an alert can be escalated once. E-mail through the bank SMTP relay when `NIB_ALERT_EMAIL_ENABLED=true`; when disabled or failing the response says so (`dispatched: false`) and nothing is faked. |
@@ -128,7 +129,7 @@ No demo or default credentials exist in production. The first administrator is c
 
 | ID | Requirement | Status | Implementation |
 | :--- | :--- | :--- | :--- |
-| FR-7.1 | Node health, addresses, CPU/memory, log counts. | Implemented | Servers page. CPU / memory / disk are pushed by `deploy/node-metrics-agent.sh` (`PUT /api/servers/{name}/metrics`). Status changes manually or to DEGRADED on a CRITICAL line. Log counters are kept per node and reconciled every 10 minutes. Administrators add, edit and delete nodes (deletion only while no logs reference the node). |
+| FR-7.1 | Node health, addresses, CPU/memory, log counts. | Implemented | Servers page. CPU / memory / disk are pushed by `deploy/node-metrics-agent.sh` (`PUT /api/servers/{name}/metrics`). A live CRITICAL entry degrades an ONLINE node automatically; it returns to ONLINE after 30 quiet minutes. A status set by an operator is never changed automatically. Log counters are kept per node and reconciled every 10 minutes. Administrators add, edit and delete nodes and set their ingestion profile (format, file-name patterns, time zone, minimum level, expected delivery interval, channel, position in the payment path, final hop); a new node gets its drop folder. |
 | FR-7.2 | Dashboard headline figures. | Changed | The scrolling tickers were replaced by the Overview page: KPI cards, log-level and transaction trend charts (24 h / 7 d / 30 d), infrastructure health, refreshed every 4 s while the tab is visible. |
 | FR-7.3 | On-demand pipeline self-test (simulation). | Implemented (restricted) | `POST /api/logs/simulate` (`SERVERS_MANAGE`) injects a 3-hop synthetic transaction. Disabled unless `NIB_SIMULATION_ENABLED=true`; must stay disabled in production because it mixes synthetic data into production telemetry. |
 
@@ -137,7 +138,7 @@ No demo or default credentials exist in production. The first administrator is c
 | ID | Requirement | Status | Implementation |
 | :--- | :--- | :--- | :--- |
 | FR-8.1 | Assistant drawer in the console. | Implemented | Requires `CHAT_ACCESS`. |
-| FR-8.2 | Answer operational questions. | Implemented (changed) | **Rule-based** keyword intents over live data — transaction trace, server status, recent errors, alerts, open incidents, dashboard stats, ISO 8583 / ISO 20022 response-code explanations, help. It is not an AI/LLM and does not invent answers: a code missing from its dictionary is not explained. Replies are PII-masked. |
+| FR-8.2 | Answer operational questions. | Implemented (changed) | **Rule-based** keyword intents over live data — transaction trace, server status, recent errors (per node), latency, alerts, open incidents, statistics, ISO 8583 / ISO 20022 response-code explanations, help; other questions run a masked full-text log search. Each intent follows the API's permissions (alerts and incidents need `ALERTS_MANAGE`, logs and traces `LOGS_VIEW`); otherwise the reply says the permission is missing. It is not an AI/LLM and does not invent answers. Replies are PII-masked. |
 
 ---
 
@@ -154,9 +155,9 @@ No demo or default credentials exist in production. The first administrator is c
 | NFR-2.2 | Paged `/api/logs` and `/api/alerts` p95 ≤ 250 ms. | Implemented — verified at 1,000,000 lines | Composite indexes, FULLTEXT search, totals counted up to 10,000 (`totalCapped`), 5 s shared cache for dashboard aggregates. Measured p95: log pages and filters 6–36 ms, alerts 11 ms, transaction-ID prefix 10 ms, exact account 6 ms, rare full-text word 126 ms. Known exception: a full-text word present in ~25 % of all lines takes p95 2.8 s (all matches are sorted by time); queries over 10 s are stopped with `422 SEARCH_TOO_BROAD`. |
 | NFR-2.3 | No UI lag. | Implemented | Server-side paging (20–25 rows), memoised table rows, 300 ms search debounce, polling only while the tab is visible. |
 | NFR-2.4 | HikariCP pool max 15, min idle 3. | Implemented | `application.yml`. |
-| NFR-3.1 | 99.9 % availability in banking hours. | Deployment | Single application instance under systemd with automatic restart; availability depends on the host, MySQL and network. |
-| NFR-3.2 | Atomic file handling in the watcher. | Implemented | Atomic moves `incoming → processing → processed/failed`; SHA-256 de-duplication. |
-| NFR-3.3 | Malformed lines must not abort a batch. | Implemented (changed) | Unparseable lines are skipped and counted (not stored as "generic" entries). A line the database rejects is isolated: its chunk is retried line by line. |
+| NFR-3.1 | 99.9 % availability in banking hours. | Deployment | One application instance per database under systemd with automatic restart (the ingestion queue and watcher assume a single instance); availability depends on the host, MySQL and network. |
+| NFR-3.2 | Atomic file handling in the watcher. | Implemented | A job row is written before an atomic, never-overwriting move into `processing/<node>/`; outcomes are moved to `processed\|failed\|rejected\|duplicates/<node>/`. Crash recovery completes or undoes interrupted claims and takes orphaned files again, so every file is owned by exactly one job. Content SHA-256 de-duplication under a per-node lock. |
+| NFR-3.3 | Malformed lines must not abort a batch. | Implemented (changed) | Unreadable entries are skipped and counted with a reason (not stored as "generic" entries); a file not in its node's format is rejected before anything is stored. An entry the database rejects is isolated: its chunk is retried entry by entry. Progress is committed at exact byte offsets of entry boundaries, so a resumed job neither loses nor repeats an entry. |
 | NFR-3.4 | Resynchronise auto-increment counters at start-up. | Superseded | Removed. The schema is managed by Flyway; high-volume tables use pooled key blocks. Start-up runs no DDL. |
 | NFR-4.1 | Single self-contained JAR. | Implemented | `mvn clean package` builds the React UI and embeds it in the JAR. |
 | NFR-4.2 | Browser-only client. | Implemented | Chromium-based browsers and Firefox. |
@@ -182,10 +183,11 @@ Step-by-step test scripts for each use case and persona are in [docs/UAT_PLAN.md
 3. The clear values are shown once; an entry appears on the PII audit log page with operator, time, IP, record and justification. Users without `PII_DECRYPT` never see the action, and the API refuses them.
 
 ### UC-03 Log file ingestion — Implemented (asynchronous)
-**Actor:** Operator (upload) / system (watcher).
-1. Overview → *Upload log* (or a node card on the Servers page) → choose node and file.
-2. The dialog follows the job: queued → running (progress %) → completed, with ingested / filtered / skipped counts. The dialog may be closed; the job continues (Servers page → *Recent ingestion jobs*).
-3. Uploading the same file again for the same node is refused. Files dropped into the watched folder are processed the same way without operator action.
+**Actor:** Operator (upload) / system (folder deliveries).
+1. Overview → *Upload log* (or a node card on the Servers page) → choose the node and the file. The node must be chosen; it is never guessed.
+2. The dialog follows the job: queued → running (progress %) → completed, with stored / filtered / skipped counts; a file in another format is reported as rejected with the reason. The dialog may be closed; the job continues.
+3. Files delivered to the watch folders (one sub-folder per node, or flat with a node file-name pattern) are processed the same way without operator action. The **Ingestion** page shows each node's deliveries, waiting files, failures and rejections; a failed or fixable rejected file can be retried (for an unattributed file the operator chooses the node).
+4. The same content is never stored twice: re-deliveries become duplicates, and a grown copy of a log continues after what was already stored.
 
 ### UC-04 Alert triage, acknowledgement and escalation — Implemented
 **Actor:** Operator.
@@ -230,20 +232,20 @@ Column-level detail: [TECHNICAL.md](TECHNICAL.md#3-database-schema).
 
 | Requirement | Verified by (automated) |
 | :--- | :--- |
-| FR-1.1 | `ScheduledLogWatcherTest` |
-| FR-1.2 | `LogApiTest` (Upload, Jobs) |
-| FR-1.3 | `PipeDelimitedParserTest`, `XmlBracketedParserTest`, `StandardLogParserTest`, `LogParserRegistryTest` |
-| FR-1.4 | `InfrastructureNoiseFilterTest` |
-| FR-2.1 / 2.2 | `TransactionApiTest`, `AlertRulesAndLatencyTest`, `IngestionPipelineTest` |
+| FR-1.1 | `FolderIngestionTest`, `NodeRouterTest`, `WatchFilePolicyTest`, `FileStabilityTrackerTest`, `FileInspectorTest`, `IngestionApiTest` |
+| FR-1.2 | `LogApiTest` (Upload, Jobs), `IngestionApiTest` |
+| FR-1.3 | `PipeDelimitedParserTest`, `XmlBracketedParserTest`, `T24LogParserTest`, `PayloadFieldExtractorTest`, `LogParserRegistryTest`, `EntryStreamTest`, `SecretRedactorTest`, `LogTimestampsTest` |
+| FR-1.4 | `InfrastructureNoiseFilterTest`, `EntryStreamTest` |
+| FR-2.1–2.4 | `TransactionApiTest`, `CorrelationRulesTest`, `TraceStatusEvaluatorTest`, `AlertRulesAndLatencyTest`, `IngestionPipelineTest` |
 | FR-3.1 / 3.3 | `LogApiTest` (Viewer) |
 | FR-4.1–4.4 | `PiiProtectionTest`, `PiiMaskingTest`, `PiiMaskerTest`, `ExportAuditAndAssistantTest`, `MySqlCompatibilityTest` (triggers) |
 | FR-5 | `ExportAuditAndAssistantTest`, `LogSearchApiTest` |
-| FR-6 | `AlertApiTest`, `AlertRulesAndLatencyTest`, `IncidentWorkflowTest`, `EmailDispatchTest` |
+| FR-6 | `AlertApiTest`, `AlertRulesAndLatencyTest`, `LiveAndBackfillAlertingTest`, `IngestionApiTest` (rules), `IncidentWorkflowTest`, `EmailDispatchTest` |
 | FR-7 | `AdministrationApiTest`, `OperationsDefaultsTest`, `SimulationDisabledTest` |
-| FR-8 | `ExportAuditAndAssistantTest` |
+| FR-8 | `AssistantTest`, `ExportAuditAndAssistantTest` |
 | NFR-1.x | `SecurityAuthorizationTest`, `AuthApiTest`, `PasswordAndSessionTest`, `JwtTokenProviderTest`, `LoginAttemptServiceTest`, `PasswordPolicyTest`, `HttpHardeningTest`, `ProductionSafetyValidatorTest`, `EncryptionServiceTest` |
 | NFR-2.x | `IngestionLoadTest` (MySQL, opt-in), `IngestionPipelineTest`, `RetentionAndCachingTest` |
-| NFR-3.x | `IngestionPipelineTest`, `ScheduledLogWatcherTest` |
+| NFR-3.x | `IngestionPipelineTest`, `FolderIngestionTest`, `IngestionJobRunnerTest`, `ByteLineReaderTest`, `LogEntryAssemblerTest` |
 
 **Acceptance.** The system is accepted for production when:
 1. `mvn verify` (backend, including the coverage gate) and `npm test` / `npm run lint` (frontend) pass on the release commit;

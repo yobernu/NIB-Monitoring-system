@@ -89,47 +89,86 @@ The dump includes the PII-audit triggers. For a real restore: stop the service, 
 
 ---
 
-## 5. Ingestion jobs
+## 5. Folder deliveries and ingestion jobs
 
-### 5.1 Watched folder
+### 5.1 Delivery contract (agree it with each node's owner)
+* **Closed files or snapshots only.** Copy a file under a temporary name (`*.part`, `*.tmp`) and rename it when it is complete, or deliver rotated files once the application has closed them. A file is taken only after its size and modification time have not changed over two scans spanning 5 seconds; a file still being written is not picked up half-way, and one that keeps changing for 30 minutes raises a *Delivery stuck* alert.
+* **One sub-folder per node**, named exactly as the node: `<watch>/<node-name>/…` (up to 4 folder levels below it, e.g. dated folders). Files dropped directly into `<watch>/` are attributed by the node's *file-name patterns*; a file that matches no node or several nodes is rejected — it is never attributed to a default node.
+* **Accepted names:** `.log`, `.txt`, `.csv`, rotated (`app.log.1`, `app.log.2026-11-25`, `app.log.2026-11-25.3`) and gzip-compressed (`.gz`). Archives (`.zip`, `.7z`, `.rar`, `.tar`, `.tgz`) and other types are refused.
+* **Each delivered log is ingested once.** Re-delivering the same content is recorded as a duplicate; delivering a longer copy of a log (a growing file copied again, or a rotated file that starts with the previous delivery) stores only the new part.
+* **Folder permissions are the trust boundary:** whoever can write into `<watch>/<node>/` speaks for that node. Give each delivery account write access to its own node folder only. New node folders are created by the service with `NIB_WATCHER_NODE_FOLDER_PERMISSIONS` (default `rwxrwx---`, group = delivery group); the service account's `UMask=0077` would otherwise lock delivery accounts out.
+
+### 5.2 Watch folder layout
 ```
 /var/lib/nib-monitor/watch/incoming/
-  <node-name>/        files for that node (format from the node's settings); only registered nodes are read
-  *.log|*.txt|*.csv   flat files: node detected from the file name (superapp, wso2/esb, t24/core, ethswitch/ips/gw)
-  processing/         claimed files currently being ingested
-  processed/          finished files (time-stamped); DUPLICATE_* = identical file already ingested for that node
-  failed/             files whose job failed (see the job's message)
+  <node-name>/...           deliveries for that node
+  *.log|*.txt|*.csv[.gz]    flat deliveries, routed by node file-name patterns
+  processing/<node>/        claimed files being ingested           <job>_<name>
+  processed/<node>/         ingested                                <job>_<name>
+  failed/<node>/            ingestion failed — can be retried       <job>_<name>
+  rejected/<node|_unrouted>/  not ingested (reason on the job)      <job>_<name>
+  duplicates/<node>/        same content was already ingested       <job>_<name>
 ```
-* A file is taken only after it has not changed for 2 seconds. Senders should still write to a temporary name and rename at the end.
-* `processed/` and `failed/` hold raw log copies (customer data). With retention enabled (`NIB_RETENTION_ENABLED=true`) the nightly purge deletes archived files older than `NIB_RETENTION_LOGS_DAYS`, like the log rows themselves. Without retention, clean them per the bank's policy, e.g. `find /var/lib/nib-monitor/watch/incoming/processed -type f -mtime +180 -delete`.
-* After a crash or restart, files in `processing/` resume after the last committed chunk; nothing is lost or stored twice.
-* To retry a file from `failed/`, fix the cause and move it back to `incoming/<node>/`. The new job continues from where the failed one stopped.
+Every file that arrives gets a job row, including rejected and duplicate ones, so nothing disappears silently. The application folders are private to the service account.
 
-### 5.2 Uploads
-Operators upload `.log`/`.txt` files up to 50 MB in the console. Files are copied to `/var/lib/nib-monitor/spool` (owner-only) and deleted when the job ends; orphaned copies are removed at start-up. At most `NIB_INGESTION_MAX_QUEUED` (20) uploads can wait; beyond that users get "queue full".
+### 5.3 Safety checks
+Before a file is claimed: symbolic links and files with other hard links are refused (a delivery account cannot make the service read files it was not given; files are opened without following links), as are files larger than `NIB_WATCHER_MAX_FILE_BYTES` (5 GiB), empty files, binary content, corrupt `.gz` files and decompression bombs (decompressed size limit and a 200:1 ratio limit). Passwords, PINs, OTPs, tokens and Authorization headers found in log text are replaced by `[REDACTED]` before anything is stored; the job shows how many entries were redacted. **If a source system logs credentials, have its owner rotate them** — redaction protects this system, not the source.
 
-### 5.3 Job states and counters
-`QUEUED → RUNNING → COMPLETED | FAILED`. Counters: *ingested* (stored), *filtered* (infrastructure noise, by design), *skipped* (unparseable or rejected lines). A high *skipped* count usually means the node's log format setting is wrong. Recent jobs are on the Servers page; the API is `GET /api/ingestion/jobs`.
+### 5.4 Node ingestion profile (Servers → edit node)
+| Setting | Effect |
+| :--- | :--- |
+| Log format | The only parser used for the node's files; a file in another shape is rejected (`FORMAT_MISMATCH`) before anything is stored |
+| File-name patterns | Up to 5 globs (`*superapp*`, `app-??.log`) for flat deliveries |
+| Time zone | Zone of time stamps written without an offset (empty = the server's zone). A wrong zone shows as *dated in the future* on the job |
+| Minimum level | INFO (drop DEBUG/TRACE — about 84 % of SuperApp NLog volume) or WARN; warnings and errors are always kept |
+| Expected delivery interval | Alerts (*No telemetry*) when nothing arrives for twice this long, and widens the live alert window (errors in an hourly file still alert) |
+| Channel, position, final hop | Channel of transactions starting on the node; tie-break order of hops; a final hop (core, switch) completes a transaction |
 
-### 5.4 Throughput
-Lines are written 500 per transaction with multi-row inserts. Throughput depends mainly on MySQL: with a small InnoDB buffer pool (the 128 MB default) it falls sharply once the tables reach millions of rows. Size `innodb_buffer_pool_size` to hold the hot indexes: at least 2 GB per million stored lines. `nib.ingestion.workers` (default 1) may be raised to 2–4 on a strong database server.
+### 5.5 Job states, counters and retry
+`CLAIMING → QUEUED → RUNNING → COMPLETED`, or `RETRYING` (database unavailable; back-off 30 s doubling to 30 min, up to 8 attempts) → `FAILED`; `REJECTED` and `DUPLICATE` are final outcomes with a reason. At most one file per node runs at a time; `NIB_INGESTION_WORKERS` (default 3) nodes in parallel.
+
+Counters: *stored*, *filtered* (framework chatter, below the minimum level — by design), *skipped* (entries that could not be read, with the reason in the server log), *secrets removed*, *dated in the future*, *older errors* (summarised in one alert). A high *skipped* count usually means a wrong log format or a new log layout on the node.
+
+The **Ingestion** page (operators and administrators) shows each node's waiting files, work in progress, 24-hour outcomes, last delivery and silence, and the full job history with filters. *Retry* takes a failed file (continuing after what was stored) or a fixable rejected file (unknown or ambiguous node — the operator chooses the node; wrong format after the node's format was corrected; node re-registered) again as a new job; unsafe or unusable files must be delivered again. Uploaded files are not kept after their job: a failed upload must be uploaded again (it continues where it stopped).
+
+### 5.6 Crash and restart
+A crash never loses or duplicates an entry: progress is committed with every chunk at the exact byte offset after the last complete entry. At start-up, interrupted jobs are re-queued and resume there; a claim cut short is completed or undone; a file found in `processing/` without a job is taken again.
+
+### 5.7 Uploads
+Operators upload `.log`/`.txt` files up to 50 MB in the console **for a chosen node**. Files are copied to `/var/lib/nib-monitor/spool` (owner-only) and deleted when the job ends; orphaned copies are removed at start-up. At most `NIB_INGESTION_MAX_QUEUED` (20) uploads can wait.
+
+### 5.8 Disk sizing and throughput
+* Archives hold raw logs (customer data): plan for the daily delivery volume × `NIB_RETENTION_ARCHIVE_DAYS` (the SuperApp node alone produces about 2 GB per day) plus room for `failed/`. `DISK_LOW` (critical alert, health DOWN) fires below `NIB_INGESTION_MIN_FREE_BYTES` (2 GiB) on a watch folder or the spool.
+* Entries are written 500 per transaction with multi-row inserts. Throughput depends mainly on MySQL: size `innodb_buffer_pool_size` to hold the hot indexes (at least 2 GB per million stored entries).
+
+### 5.9 Troubleshooting deliveries
+| Symptom | Likely cause / action |
+| :--- | :--- |
+| Job REJECTED `FORMAT_MISMATCH` | The node's log format is wrong or the node changed its layout. Check one line of the file against the format; correct the node and *Retry* |
+| REJECTED `UNKNOWN_NODE` / `AMBIGUOUS_NODE` | Flat file matching no node / several nodes: deliver into the node's sub-folder, fix the patterns, or *Retry* choosing the node |
+| *Delivery stuck* alert | A file keeps changing (written in place — use `*.part` + rename) or cannot be moved (folder permissions) |
+| Many *dated in the future* | The node writes local time in another zone: set the node's time zone |
+| *No telemetry* for a node | Delivery job on the node stopped; check the node, then the Ingestion page's last delivery |
+| Job RETRYING | The database was unavailable; it continues by itself, or FAILS after 8 attempts with an alert |
+
+**Rollback note:** a release before V3 does not know the job states CLAIMING, RETRYING, REJECTED and DUPLICATE. Before rolling back, run `UPDATE ingestion_jobs SET status = 'FAILED' WHERE status IN ('CLAIMING','RETRYING','REJECTED','DUPLICATE');` and move files out of `processing/`.
 
 ---
 
 ## 6. Data retention
 
-Disabled by default. Enable with `NIB_RETENTION_ENABLED=true` and set `NIB_RETENTION_LOGS_DAYS`, `NIB_RETENTION_TRACES_DAYS`, `NIB_RETENTION_ALERTS_DAYS` as decided by compliance, then restart.
-* Runs daily at 02:30 in batches of 5,000 rows; administrators can view the policy and the last run (`GET /api/admin/retention`) or start a run (`POST /api/admin/retention/run`).
-* Deletes: log lines older than the log age; traces (and hops) older than the trace age; alerts older than the alert age that are acknowledged and not linked to an incident; finished ingestion-job records older than the log age.
-* Never deletes: the PII audit log, incidents, users, roles, configuration.
+Disabled by default. Enable with `NIB_RETENTION_ENABLED=true` and set `NIB_RETENTION_LOGS_DAYS`, `NIB_RETENTION_TRACES_DAYS`, `NIB_RETENTION_ALERTS_DAYS` and `NIB_RETENTION_ARCHIVE_DAYS` as decided by compliance, then restart.
+* Runs daily at 02:30 in batches of 5,000 rows. Administrators see the policy, its cut-off dates and the last run on **Administration → Data retention**, and can start a run there (typing PURGE to confirm); API `GET /api/admin/retention`, `POST /api/admin/retention/run`.
+* Deletes: log entries older than the log age; traces (and hops) older than the trace age; alerts older than the alert age that are acknowledged and not linked to an incident; archived delivered files in `processed/`, `rejected/` and `duplicates/` older than the archive age; finished ingestion-job records older than the log age once their file is gone.
+* Never deletes: the PII audit log, incidents, users, roles, configuration, and files in `failed/` (they wait for an operator).
 * Every run is written to `security-audit.log` (`RETENTION_PURGE`). Node log counters are re-based automatically within 10 minutes.
 
 ---
 
 ## 7. Adding a node and the metrics agent
 
-1. An administrator adds the node on the Servers page (name `^[a-z0-9][a-z0-9-]{2,63}$`, address, environment, type, log format).
-2. Create the folder `/var/lib/nib-monitor/watch/incoming/<node-name>/` (owner `nibmon`) and arrange log delivery from the node.
+1. An administrator adds the node on the Servers page (name `^[a-z0-9][a-z0-9-]{2,63}$`, address, environment, type, log format) and its ingestion profile (§5.4).
+2. The service creates `/var/lib/nib-monitor/watch/incoming/<node-name>/` with the configured permissions; set its group to the node's delivery account and arrange delivery per §5.1.
 3. Metrics (optional): create an account for the node with a role holding only `SERVERS_MANAGE`, sign in once to set its password, then on the node install `deploy/node-metrics-agent.sh` in `/opt/nib-monitor/` and create `/etc/nib-monitor/agent.env` (root, 600):
    ```
    NIB_MONITOR_URL=https://monitor.nibbank.et

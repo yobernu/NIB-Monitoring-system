@@ -16,7 +16,11 @@ Status of the system at the start of this runbook: pre-production, pending UAT s
 | 1 | UAT signed by every persona ([UAT_PLAN.md](UAT_PLAN.md) §6) | Business owner | [ ] |
 | 2 | Security review completed, findings closed or accepted ([SECURITY_REVIEW.md](SECURITY_REVIEW.md)) | Information security | [ ] |
 | 3 | FR-3.2 account rule (12-digit 7000-series) confirmed in UAT | Business owner | [ ] |
-| 4 | Retention periods decided (logs, traces, alerts) or retention left disabled | Compliance | [ ] |
+| 4 | Retention periods decided (logs, traces, alerts, archived deliveries) or retention left disabled | Compliance | [ ] |
+| 4a | **T24 parser signed off on a real, anonymised T24 log sample** (no production T24 sample was available during development): the format check (`RealSampleFormatCheckTest`) reports no skipped entries for the sample and the transaction references and levels are recognised | Application owner, T24 team | [ ] |
+| 4b | Each node's time zone confirmed (or confirmed to log with an offset) and entered in its ingestion profile | Node owners | [ ] |
+| 4c | Credentials found in source logs during analysis (e.g. `password = …` lines in the WSO2 log) rotated by their owners; those systems stop logging secrets | System owners, information security | [ ] |
+| 4d | Real production log samples used for analysis removed from developer workstations (or kept only on an encrypted, access-controlled volume) | Development lead | [ ] |
 | 5 | Change request approved, maintenance window booked | Change manager | [ ] |
 
 ### 1.2 Release build (T-5 days)
@@ -46,7 +50,8 @@ Drop the scratch schemas afterwards.
 | 2 | MySQL 8.0 server: `innodb_buffer_pool_size` ≥ 2 GB per million stored log lines (at least 4 GB), `innodb_flush_log_at_trx_commit=1`, `utf8mb4`, TLS enabled, disk encryption | [ ] |
 | 3 | Time synchronised (NTP) on the application server, the database and all monitored nodes (latency is computed from log timestamps) | [ ] |
 | 4 | Firewall: inbound 443 to the application server from operator networks; 3306 from the application server to MySQL; port 8080 not reachable from the network (the application listens on 127.0.0.1) | [ ] |
-| 5 | Log delivery: each monitored node copies its log files into `/var/lib/nib-monitor/watch/incoming/<node-name>/` (SFTP/rsync/share), writing to a temporary name and renaming when complete | [ ] |
+| 5 | Log delivery per [OPERATIONS.md §5.1](OPERATIONS.md#51-delivery-contract-agree-it-with-each-nodes-owner): each node's delivery account writes only into `/var/lib/nib-monitor/watch/incoming/<node-name>/` (SFTP/rsync/share), closed files or `*.part` + rename; folder group = the delivery account's group (folders are created by the service with `rwxrwx---`) | [ ] |
+| 5a | Disk for archives: daily delivery volume × `NIB_RETENTION_ARCHIVE_DAYS` plus 2 GiB headroom (`NIB_INGESTION_MIN_FREE_BYTES`) | [ ] |
 | 6 | SMTP relay reachable on 587 with STARTTLS (only if e-mail alerts are enabled) | [ ] |
 
 ### 1.4 DNS and TLS (T-3 days)
@@ -155,8 +160,9 @@ Do one test restore into a scratch schema ([OPERATIONS.md](OPERATIONS.md#42-rest
 | 4 | `curl -sI http://monitor.nibbank.et/` | `301` to HTTPS | [ ] |
 | 5 | `curl -sI https://monitor.nibbank.et/` | headers include `Strict-Transport-Security`, `Content-Security-Policy`, `X-Frame-Options: DENY` | [ ] |
 | 6 | Health details as an administrator: obtain a token with `POST /api/auth/login`, then `curl -s -H "Authorization: Bearer <token>" https://monitor.nibbank.et/actuator/health` | components `db`, `diskSpace`, `logWatcher`, `ingestion` all UP | [ ] |
-| 7 | Copy a small real log file into `watch/incoming/<node>/` | Within seconds it moves to `processed/`; lines appear on the Logs page with masked PII | [ ] |
-| 8 | Operator uploads a log file | Job completes; same file again → "already ingested" | [ ] |
+| 7 | Copy a small real log file into `watch/incoming/<node>/` (as the node's delivery account) | Within seconds it moves to `processed/<node>/`; entries appear on the Logs page with masked PII; the *Ingestion* page shows the delivery for that node; *skipped* is 0 or explained | [ ] |
+| 7a | Copy a file of another node's format into the same folder | Job *Rejected* (`FORMAT_MISMATCH`), file in `rejected/<node>/`, nothing stored | [ ] |
+| 8 | Operator uploads a log file for a node | Job completes; same file again → "already ingested" | [ ] |
 | 9 | Auditor unmasks one line with a justification | Value shown once; entry on the PII audit log page | [ ] |
 | 10 | Operator exports CSV | File downloads; account and phone numbers are masked | [ ] |
 | 11 | E-mail an alert (if enabled) | Received by the operations mailbox | [ ] |
@@ -183,7 +189,7 @@ Changing `NIB_JWT_SECRET` signs everyone out. Changing `NIB_AES_MASTER_KEY` make
 | :--- | :--- |
 | New installation fails before use | `systemctl disable --now nib-monitor`; drop and recreate the schema; fix and restart from 2.2. |
 | Upgrade of an existing installation fails during migration | Stop the service; restore the pre-change `mysqldump` into the schema; reinstall the previous JAR (`/opt/nib-monitor/nib-monitor.jar.<timestamp>.previous`); start. Flyway migrations are not reversible in place, so always restore the database together with the old JAR. |
-| Application runs but a blocking defect is found | Stop the service (monitoring stops; the nodes keep their own logs). Files left in `watch/incoming` and `processing` are picked up after the fix without loss or duplication. |
+| Application runs but a blocking defect is found | Stop the service (monitoring stops; the nodes keep their own logs). Files left in `watch/incoming` and `processing` are picked up after the fix without loss or duplication. Rolling back to a release before V3: see [OPERATIONS.md §5.9](OPERATIONS.md#59-troubleshooting-deliveries) (job states to reset first). |
 
 Decision maker for rollback: the change manager, with the application owner.
 
@@ -193,7 +199,8 @@ Decision maker for rollback: the change manager, with the application owner.
 
 | When | Check |
 | :--- | :--- |
-| Day 1, hourly | `/actuator/health` UP; *Recent ingestion jobs* show no FAILED; `failed/` folder empty; no `ERROR` in `nib-monitor.log` |
+| Day 1, hourly | `/actuator/health` UP; *Ingestion* page: every node delivering, no FAILED or REJECTED jobs (or explained), no silent nodes; no `ERROR` in `nib-monitor.log` |
+| Day 1–3 | Set each node's *expected delivery interval* from the observed cadence; review *skipped* and *dated in the future* counters per node |
 | Day 1–7, daily | Backup file created and size plausible; alert volumes reasonable (tune `NIB_ALERT_*` if noisy); disk usage of `/var/lib` and `/var/log` |
 | Week 1 | Review `security-audit.log`: logins, lockouts, unmask events, exports |
 | Week 2 | Restore test from a production backup into a scratch schema |

@@ -52,9 +52,11 @@ graph LR
 ## 2. Subsystems
 
 ### 2.1 Ingestion
-Two entry points share one pipeline (`LogIngestionService` → `IngestionChunkWriter`):
-* **Watcher** (`ScheduledLogWatcher`, every 3 s): stable files are checksummed, claimed into `processing/`, ingested synchronously as a tracked job and archived to `processed/` or `failed/`.
-* **Upload** (`POST /api/logs/upload`): the file is spooled privately, checksummed and queued; a background worker ingests it. The request returns `202` immediately.
+Two entry points share one job queue and pipeline (`IngestionJobRegistry` → `IngestionDispatcher` → `IngestionJobRunner` → `LogIngestionService` / `EntryStream` → `IngestionChunkWriter`):
+* **Folder deliveries** (`service/watcher/ScheduledLogWatcher`, every 3 s) — the production data source: stable files are routed to their node (sub-folder or file-name patterns, never a default), inspected (links, size, binary, gzip limits), fingerprinted and registered under the node's lock (new / duplicate / continues an earlier delivery), claimed by an atomic move into `processing/<node>/` and queued; outcomes are archived per node (`processed`, `failed`, `rejected`, `duplicates`). Every delivered file gets a job.
+* **Upload** (`POST /api/logs/upload`, for a named node): the file is spooled privately, fingerprinted and queued. The request returns `202` immediately.
+* **Dispatcher**: the database is the queue; a worker pool runs at most one job per node; transient database errors are retried with back-off; crashed jobs are re-queued and resume at the exact byte offset after their last committed entry.
+* **Entries**: bytes → lines → multi-line entries → secret redaction → the node's own parser (no cross-format fallback) → noise filter → chunks.
 
 Lines are sanitised, noise-filtered and parsed outside transactions, then written 500 per transaction together with correlation, alerts, node counters and the job's resume point.
 
@@ -65,7 +67,7 @@ Per chunk, all affected traces are loaded with their hops in one query; lines ar
 `PiiMasker` masks account and phone numbers in structured fields and free text for every response, export, alert, incident, e-mail and assistant reply. Unmasking requires `PII_DECRYPT` and a justification and writes to `pii_audit_logs`, which the application only inserts into and MySQL triggers protect from `UPDATE` and `DELETE`. Look-ups by customer identifier are written to the security audit log.
 
 ### 2.4 Alerting and incidents
-Per-line alerts for ERROR and CRITICAL; a scheduled rules engine for bursts, slow transactions, node status and (optionally) silence, de-duplicated by rule key with a cooldown. Incidents carry the workflow (status, owner, notes) and link back to their alert.
+Alerts for *live* ERROR and CRITICAL entries (one per node, service and level while open) and one summary per back-filled file; scheduled rules for bursts, slow and timed-out transactions, node status, silent nodes, failed / rejected / stuck deliveries and low disk — all de-duplicated by rule key with a cooldown. A live CRITICAL degrades a node automatically; it recovers by itself, and an operator's status is never overridden. Incidents carry the workflow (status, owner, notes) and link back to their alert.
 
 ### 2.5 Access control
 Stateless JWT (HS384) carries identity only. On every request the filter reloads the account, its roles and permissions and checks the token against the account's credential stamp, so disabling an account, changing roles or a password takes effect immediately and revokes old tokens.
@@ -81,7 +83,7 @@ React SPA with URL routing, permission-filtered navigation, lazy-loaded pages an
 | :--- | :--- |
 | Web | `*Controller`, `SpaForwardController`, `ApiExceptionHandler` (uniform errors) |
 | Security | `SecurityConfig`, `JwtAuthenticationFilter`, `JwtTokenProvider`, `LoginAttemptService`, `PasswordPolicy`, `ProductionSafetyValidator` |
-| Domain services | `LogIngestionService`, `IngestionChunkWriter`, `IngestionJobService`, `ScheduledLogWatcher`, `TransactionCorrelationService`, `AlertingService`, `AlertRuleService`, `PiiAuditService`, `TelemetryStatsService`, `TelemetryTrendService`, `ServerStatsReconciler`, `RetentionService`, `ChatbotService`, `ResponseCodeDictionary`, `EncryptionService` |
+| Domain services | `LogIngestionService`, `service/ingestion` (`EntryStream`, `IngestionChunkWriter`, `IngestionJobService`, `IngestionJobRegistry`, `IngestionDispatcher`, `IngestionJobRunner`, `IngestionRetryService`, `IngestionStatusService`), `service/watcher` (`ScheduledLogWatcher`, `NodeRouter`, `FileInspector`), `TransactionCorrelationService`, `TraceStatusEvaluator`, `TraceTimeoutService`, `NodeStatusService`, `IngestionRuleService`, `RuleAlertPublisher`, `AlertingService`, `AlertRuleService`, `PiiAuditService`, `TelemetryStatsService`, `TelemetryTrendService`, `ServerStatsReconciler`, `RetentionService`, `ChatbotService`, `ResponseCodeDictionary`, `EncryptionService` |
 | Persistence | Spring Data repositories, `LogEntryRepositoryImpl` (capped paging), `LogSearch`, `FullTextFunctionContributor`, Flyway migrations |
 | Frontend | `api/client`, `auth/*`, `layout/*`, `state/*` (session, telemetry), `pages/*`, `components/*` |
 
@@ -90,13 +92,13 @@ React SPA with URL routing, permission-filtered navigation, lazy-loaded pages an
 ## 4. Architectural decision records
 
 ### ADR-01 Strategy pattern for log parsing
-Each format has its own parser behind `LogParser`; the registry selects by the node's configured format. New formats are added without touching the pipeline.
+Each format has its own parser behind `LogParser` (`parse(LogRecord, NodeContext)` → parsed or skipped with a reason); the registry selects strictly by the node's configured format, and the node — not the line — decides attribution. New formats are added without touching the pipeline. *Rejected:* trying every parser on every line (a line in the wrong format was silently mis-read or stored with invented values).
 
 ### ADR-02 Folder watching with atomic claim and checksums
-Polling (3 s) instead of OS file events, for portability across Linux and Windows file shares. Files are only taken when unchanged for 2 s, claimed by an atomic move and de-duplicated by SHA-256 per node. *Rejected:* reading files in place (a crash would re-ingest from the start).
+Polling (3 s) instead of OS file events, for portability across Linux and Windows file shares. Files are only taken when size and modification time are unchanged over two scans, registered in the database before an atomic move, and de-duplicated by the SHA-256 of their content per node; prefix fingerprints let a grown copy continue after the content already stored. *Rejected:* reading files in place (a crash would re-ingest from the start) and file-age-only stability (copies that keep the source's modification time were taken half-written).
 
 ### ADR-03 Chunked transactions with the resume point inside the transaction
-Writing 500 lines, their correlation and the job's `lines_read` in one transaction gives exactly-once ingestion after crashes. *Rejected:* per-line transactions (too slow: the first release committed several times per line) and one transaction per file (huge rollbacks, long locks).
+Writing 500 entries, their correlation and the job's resume point (the exact byte offset after the last complete entry) in one transaction gives exactly-once ingestion after crashes. *Rejected:* per-line transactions (too slow: the first release committed several times per line) and one transaction per file (huge rollbacks, long locks).
 
 ### ADR-04 Business vs infrastructure separation at query time
 Noise is dropped at ingestion; the "business transactions only" view is a query filter on the transaction ID so nothing is lost if the definition changes.
@@ -163,7 +165,7 @@ Details: [docs/GO_LIVE_RUNBOOK.md](docs/GO_LIVE_RUNBOOK.md), [docs/OPERATIONS.md
 | Limitation | Impact | Mitigation |
 | :--- | :--- | :--- |
 | Single instance | Host failure stops monitoring (no data loss in the source logs) | systemd restart, monitored health endpoint, restore from backup |
-| One watcher per watch folder | Two instances on one folder would race | Run one instance |
+| One instance per database | The watcher and the database-backed job queue assume a single application instance (a second one would also run queued jobs) | Run one instance; active/standby DR only |
 | Full-text search on very common words | Slower than the 250 ms target at millions of rows | Combine with node/level filters or a more specific term |
 | Ingestion throughput depends on MySQL sizing | With a small InnoDB buffer pool, insert speed drops sharply at millions of rows | Size `innodb_buffer_pool_size` as in OPERATIONS.md |
 | FR-3.2 (7000-series account check) | Not implemented | Business decision pending |

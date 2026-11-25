@@ -25,7 +25,7 @@ The UAT administrator creates one named account per tester. Passwords are handed
 | S — Support | `ROLE_SUPPORT` | |
 
 ### 1.3 Test data
-The UAT log set: four files with **synthetic** customer data, supplied by the development team (the development sample generator's output). Keep the file names; they let the system detect the node.
+The UAT log set: four files with **synthetic** customer data, supplied by the development team (the development sample generator's output). Each file belongs to the node in the table: choose that node when uploading, or place it in the node's sub-folder of the watch folder. Never use real production logs for UAT.
 
 | File | Node | Contains |
 | :--- | :--- | :--- |
@@ -56,10 +56,11 @@ For each step mark **P** (pass) or **F** (fail). For a failure, note the defect 
 | A-2 | Try a weak password (`password123`) | Refused with the missing rules listed | |
 | A-3 | Set a valid password | Console opens on Overview; sidebar shows Monitoring, Operations and Administration | |
 | A-4 | Users & Roles → create the O, U and S accounts with their roles | Accounts listed with role badges | |
-| A-5 | Servers: check the four nodes exist with the formats in RAD §1.3 | As listed | |
-| A-6 | Servers → add a node `nib-uat-test01` (UAT, OTHER, STANDARD, 10.0.0.10) | Node card appears | |
+| A-5 | Servers: check the four nodes exist with the formats in RAD §1.3; open each node's *Ingestion profile* | Formats as listed; file-name patterns `*superapp*`, `*wso2*`, `*ethswitch*`, `*t24*`; T24 and EthSwitch marked as final hop | |
+| A-6 | Servers → add a node `nib-uat-test01` (UAT, OTHER, *Structured text (T24 core)*, 10.0.0.10, expected delivery interval 60) | Node card appears; IT confirms the folder `incoming/nib-uat-test01/` was created | |
 | A-7 | Edit its display name; then delete it | Saved; deleted | |
-| A-8 | Try to add a node named `Bad Name!` | Refused with a validation message | |
+| A-8 | Try to add a node named `Bad Name!`, or without choosing a log format | Refused with a validation message | |
+| A-9 | Administration → *Data retention* | Policy, cut-off dates, schedule, "never purged" list; if retention is disabled on UAT the page says so and *Run purge now* is unavailable | |
 
 ---
 
@@ -69,13 +70,17 @@ For each step mark **P** (pass) or **F** (fail). For a failure, note the defect 
 
 | # | Step | Expected | P/F |
 | :--- | :--- | :--- | :---: |
-| 3-1 | Overview → *Upload log* → node *nib-superapp-srv01* → `superapp_api.log` → upload | Dialog shows job #, Queued → Running → Completed; counts *ingested* > 0, *filtered* and *skipped* shown | |
-| 3-2 | Repeat for the other three files (node chosen automatically from the file name or selected) | All jobs Completed | |
+| 3-1 | Overview → *Upload log* → node *nib-superapp-srv01* → `superapp_api.log` → upload | Dialog shows job #, Queued → Running → Completed; counts *stored* > 0, *filtered* and *skipped* shown | |
+| 3-2 | Repeat for the other three files, choosing each file's node | All jobs Completed. Uploading without choosing a node is not possible | |
 | 3-3 | Upload `superapp_api.log` again | "Already ingested … job #…"; nothing is stored twice | |
 | 3-4 | Upload a `.pdf` or `.exe` file | Refused: only .log and .txt | |
-| 3-5 | Upload a file and close the dialog immediately | Toast says processing continues; Servers → *Recent ingestion jobs* shows it Completed | |
-| 3-6 | (IT assists) copy a new small log file into the watched folder `incoming/<node>/` | Within seconds it is processed, moved to `processed/`, and listed as a WATCHER job | |
-| 3-7 | Overview | KPI cards and charts show the loaded data | |
+| 3-5 | Upload `wso2carbon.log` for node *nib-t24-core01* (wrong node) | Job *Rejected*: "not in the node's log format"; nothing stored | |
+| 3-6 | Upload a file and close the dialog immediately | Toast says processing continues; *Ingestion* page shows it Completed | |
+| 3-7 | (IT assists) copy a new small log file into `incoming/<node>/` using a `.part` name, then rename it | Not touched while named `.part`; after the rename it is processed within seconds, moved to `processed/<node>/`, and listed as a folder delivery on the *Ingestion* page | |
+| 3-8 | (IT assists) drop `gateway-test.log` (matching no node's pattern) directly into `incoming/` | Job *Rejected* "No node could be determined", file in `rejected/_unrouted/`, a *File rejected* alert; *Retry* asks for the node — choose *nib-superapp-srv01* → new job Completed | |
+| 3-9 | (IT assists) deliver the file of 3-7 again under another name | Job *Duplicate* ("same content as #…"); nothing stored twice | |
+| 3-10 | *Ingestion* page → *Deliveries per node*; filter jobs by *Needs attention* | Every node with waiting files, 24 h outcomes and last delivery; only failed / rejected jobs listed | |
+| 3-11 | Overview | KPI cards and charts show the loaded data | |
 
 ### UC-01 End-to-end transaction triage (persona O, then S)
 
@@ -86,7 +91,7 @@ For each step mark **P** (pass) or **F** (fail). For a failure, note the defect 
 | 1-3 | Click the transaction ID | Transaction dialog: status Failed, failure reason mentions insufficient funds, hops in time order with per-hop latency | |
 | 1-4 | Transactions → search `TX-NIB-10001` → open | Success, 4 hops, end-to-end time ≈ 450 ms | |
 | 1-5 | Logs → *Search in: Auto* → `timeout` | Lines with a word starting with "timeout", e.g. "Downstream gateway timeout reported…" for TX-NIB-10004 (word search: "timed out" is a different word) | |
-| 1-6 | Logs → *Business transactions only* on; Level = ERROR | Only ERROR lines that carry a transaction ID | |
+| 1-6 | Logs → *Business transactions only* on; Level = ERROR | Only ERROR entries that carry a transaction ID and a 7000-series customer account (badge *verified account* in the details) | |
 | 1-7 | Logs → Server = nib-t24-core01, Mode = Online | Only T24 lines | |
 | 1-8 | Repeat 1-1 and 1-3 as persona S | Same results, all customer data masked; no Unmask action, no Export button | |
 
@@ -131,6 +136,7 @@ For each step mark **P** (pass) or **F** (fail). For a failure, note the defect 
 | 5-5 | "explain code 77" | Not explained (the assistant does not invent meanings) | |
 | 5-6 | "show open incidents", "give me dashboard stats", "help" | Corresponding answers | |
 | 5-7 | Repeat 5-1 and 5-2 as persona S | Works | |
+| 5-8 | As persona S: "show open incidents", "show alerts" | The assistant says the alert-handling permission is needed; no alert or incident data is shown | |
 
 ### UC-06 Log export (persona O)
 
@@ -147,12 +153,12 @@ For each step mark **P** (pass) or **F** (fail). For a failure, note the defect 
 
 | # | Persona | Step | Expected | P/F |
 | :--- | :--- | :--- | :--- | :---: |
-| N-1 | S | Sidebar | Overview, Transactions, Logs, Servers only (no Alerts, Incidents, Users, PII audit log) | |
-| N-2 | S | Type `/users`, `/audit`, `/incidents` in the address bar | "No access" page | |
+| N-1 | S | Sidebar | Overview, Transactions, Logs, Servers only (no Alerts, Incidents, Ingestion, Users, PII audit log, Data retention) | |
+| N-2 | S | Type `/users`, `/audit`, `/incidents`, `/ingestion`, `/retention` in the address bar | "No access" page naming the page, with a link back; no data of that page is loaded | |
 | N-3 | S | Servers page | No upload, status change, add/edit/delete | |
 | N-4 | U | Sidebar | Overview, Transactions, Logs, Servers, PII audit log; no Alerts, Incidents, Users; no Assistant | |
 | N-5 | U | Logs | Unmask available; no Export button | |
-| N-6 | O | Sidebar | No Users & Roles, no PII audit log; no Unmask action | |
+| N-6 | O | Sidebar | Ingestion present; no Users & Roles, no PII audit log, no Data retention; no Unmask action | |
 | N-7 | O | Servers | Upload and status change available; add/edit/delete node not available | |
 | N-8 | A | Users & Roles → disable own account / delete own account | Refused | |
 | N-9 | A | Disable persona S while S is signed in | S is signed out on the next action | |
