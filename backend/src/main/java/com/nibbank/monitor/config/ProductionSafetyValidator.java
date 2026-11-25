@@ -79,11 +79,12 @@ public class ProductionSafetyValidator implements BeanFactoryPostProcessor, Envi
         if (apiDocs && !env.acceptsProfiles(Profiles.of("uat"))) {
             problems.add("API documentation (springdoc) must be disabled in production; it is allowed only with the uat profile");
         }
+        // Synthetic transactions must never mix with production telemetry
+        if (env.getProperty("nib.features.simulation-enabled", Boolean.class, false) && !env.acceptsProfiles(Profiles.of("uat"))) {
+            problems.add("nib.features.simulation-enabled must be false in production (synthetic data); allowed only with the uat profile");
+        }
         if (!problems.isEmpty()) {
             throw new IllegalStateException("Unsafe production configuration: " + String.join("; ", problems));
-        }
-        if (env.getProperty("nib.features.simulation-enabled", Boolean.class, false)) {
-            log.warn("Live transaction simulation is ENABLED outside dev/test — synthetic data will be mixed with production telemetry.");
         }
     }
 

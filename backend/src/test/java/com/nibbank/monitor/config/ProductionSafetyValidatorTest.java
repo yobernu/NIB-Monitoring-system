@@ -19,6 +19,17 @@ class ProductionSafetyValidatorTest {
     }
 
     @org.junit.jupiter.api.Test
+    @org.junit.jupiter.api.DisplayName("Synthetic transaction simulation is refused in production, allowed for UAT")
+    void simulationOnlyOutsideProduction() {
+        var prod = prodEnv(STRONG_JWT, STRONG_AES).withProperty("nib.features.simulation-enabled", "true");
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> new ProductionSafetyValidator(prod).validate());
+        assertTrue(e.getMessage().contains("simulation"));
+        var uat = prodEnv(STRONG_JWT, STRONG_AES).withProperty("nib.features.simulation-enabled", "true");
+        uat.setActiveProfiles("prod", "uat");
+        assertDoesNotThrow(() -> new ProductionSafetyValidator(uat).validate());
+    }
+
+    @org.junit.jupiter.api.Test
     @org.junit.jupiter.api.DisplayName("API documentation is refused in production (also when the property is missing) and allowed with uat")
     void apiDocumentationOnlyWithUatProfile() {
         var enabled = prodEnv(STRONG_JWT, STRONG_AES).withProperty("springdoc.swagger-ui.enabled", "true");

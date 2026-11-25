@@ -82,9 +82,9 @@ On Windows Server, run the same JAR as a service with WinSW: `deploy/windows/nib
 | `NIB_FORWARD_HEADERS_STRATEGY` | behind a proxy | `native` so audit logs record the real client IP from the bank's reverse proxy |
 | `NIB_CORS_ALLOWED_ORIGINS` | no | Empty = same-origin only (default) |
 | `NIB_LOG_WATCHER_DIRS` | no | Comma-separated incoming folders (default `./data/logs/watch/incoming`) |
-| `NIB_SIMULATION_ENABLED` | no | Keep `false` in production |
+| `NIB_SIMULATION_ENABLED` | no | Synthetic test transactions; refused at start-up in production (allowed only with the `uat` profile) |
 | `NIB_ALERT_EMAIL_ENABLED` | no | `true` to e-mail alerts (otherwise the console reports *disabled* honestly) |
-| `NIB_SMTP_HOST` / `NIB_SMTP_PORT` / `NIB_SMTP_USERNAME` / `NIB_SMTP_PASSWORD` | with e-mail | Bank SMTP relay (STARTTLS required by default); password also stored AES-256-GCM encrypted |
+| `NIB_SMTP_HOST` / `NIB_SMTP_PORT` / `NIB_SMTP_USERNAME` / `NIB_SMTP_PASSWORD` | with e-mail | Bank SMTP relay (STARTTLS required by default). The password is stored AES-256-GCM encrypted at start-up; after that `NIB_SMTP_PASSWORD` can be removed from the env file (set it again only to rotate) |
 | `NIB_ALERT_EMAIL_TO` / `NIB_ALERT_EMAIL_FROM` | no | Default `operations@nibbank.et` / `alerts@nibbank.et` |
 | `NIB_ALERT_EMAIL_AUTO_CRITICAL` | no | `true` = rule-raised CRITICAL alerts are e-mailed automatically |
 | `NIB_ALERT_RULES_ENABLED` | no | Alert rules engine (burst > 5 errors/60 s, latency > 3500 ms, node DEGRADED/OFFLINE); default `true` |
