@@ -218,7 +218,17 @@ public class IncidentController {
         return ResponseEntity.status(HttpStatus.CREATED).body(IncidentDTO.from(saved));
     }
 
-    @Operation(summary = "Update incident lifecycle status", description = "Transitions incident between OPEN, INVESTIGATING, RESOLVED, and CLOSED states.")
+    /**
+     * SDD §4 lifecycle: OPEN ↔ INVESTIGATING, OPEN/INVESTIGATING → RESOLVED, RESOLVED → OPEN (reopen) or CLOSED.
+     * CLOSED is terminal. Anything else is rejected with 409.
+     */
+    static final java.util.Map<String, java.util.Set<String>> TRANSITIONS = java.util.Map.of(
+        "OPEN", new java.util.TreeSet<>(java.util.Set.of("INVESTIGATING", "RESOLVED")),
+        "INVESTIGATING", new java.util.TreeSet<>(java.util.Set.of("OPEN", "RESOLVED")),
+        "RESOLVED", new java.util.TreeSet<>(java.util.Set.of("OPEN", "CLOSED")),
+        "CLOSED", java.util.Set.of());
+
+    @Operation(summary = "Update incident lifecycle status", description = "OPEN <-> INVESTIGATING, OPEN/INVESTIGATING -> RESOLVED, RESOLVED -> OPEN (reopen) or CLOSED; CLOSED is terminal. Other transitions return 409.")
     @PutMapping("/{id}/status")
     @Transactional
     public ResponseEntity<IncidentDTO> updateStatus(@PathVariable Long id, @RequestBody(required = false) Map<String, String> body,
@@ -232,6 +242,13 @@ public class IncidentController {
         String current = incident.getStatus() == null ? "OPEN" : incident.getStatus().toUpperCase(Locale.ROOT);
         if ("CLOSED".equals(current)) {
             throw ApiException.conflict("Incident #" + id + " is closed and can no longer change");
+        }
+        if (current.equals(newStatus)) {
+            throw ApiException.conflict("Incident #" + id + " is already " + current);
+        }
+        if (!TRANSITIONS.getOrDefault(current, java.util.Set.of()).contains(newStatus)) {
+            throw ApiException.conflict("Incident #" + id + " cannot go from " + current + " to " + newStatus
+                + "; allowed: " + String.join(", ", TRANSITIONS.getOrDefault(current, java.util.Set.of())));
         }
         incident.setStatus(newStatus);
         incident.setUpdatedAt(LocalDateTime.now());

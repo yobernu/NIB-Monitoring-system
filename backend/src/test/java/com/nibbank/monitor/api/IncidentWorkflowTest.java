@@ -97,6 +97,24 @@ class IncidentWorkflowTest extends AbstractIntegrationTest {
     }
 
     @Test
+    @DisplayName("SDD §4: illegal transitions and same-state updates are rejected with 409; legal ones work")
+    void transitionTableIsEnforced() throws Exception {
+        long id = create(incident("transitions")).get("id").asLong();
+        assertEquals(409, setStatus(id, "CLOSED"), "OPEN -> CLOSED skips resolution");
+        assertEquals(409, setStatus(id, "OPEN"), "same state");
+        assertEquals(200, setStatus(id, "INVESTIGATING"));
+        assertEquals(409, setStatus(id, "CLOSED"), "INVESTIGATING -> CLOSED skips resolution");
+        assertEquals(200, setStatus(id, "OPEN"), "back to the queue");
+        assertEquals(200, setStatus(id, "RESOLVED"), "quick fix straight from OPEN");
+        assertEquals(409, setStatus(id, "INVESTIGATING"), "a resolved incident is reopened, not re-investigated");
+        assertEquals(409, setStatus(id, "RESOLVED"), "same state");
+        assertEquals(200, setStatus(id, "CLOSED"));
+        for (String s : new String[] {"OPEN", "INVESTIGATING", "RESOLVED", "CLOSED"}) {
+            assertEquals(409, setStatus(id, s), "CLOSED is terminal: " + s);
+        }
+    }
+
+    @Test
     void invalidStatusAndMissingFieldsAre400() throws Exception {
         long id = create(incident("x")).get("id").asLong();
         assertEquals(400, setStatus(id, "DONE"));

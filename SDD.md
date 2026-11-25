@@ -101,7 +101,7 @@ sequenceDiagram
 * **Per-line alerts:** ERROR → HIGH, CRITICAL → CRITICAL, created in the same transaction as the line, description PII-masked.
 * **Rules engine** (`AlertRuleService`, every 60 s): burst (> 5 ERROR/CRITICAL on a node in 60 s; CRITICAL at twice the threshold), latency (trace > 3,500 ms, attributed to the slowest hop's node), node status (DEGRADED → HIGH, OFFLINE → CRITICAL), silence (no lines for N minutes; off by default). Each alert carries a rule key; a new alert is not raised while an unacknowledged alert with the same key exists or within the 15-minute cooldown.
 * **E-mail** (`AlertingService`): multipart HTML + text, HTML-escaped and masked, subject without line breaks; result recorded on the alert (`email_dispatched`, `dispatch_error`). Optional automatic dispatch for rule-raised CRITICAL alerts.
-* **Incidents:** created manually or by escalating an alert (once; the alert is acknowledged and linked). Status machine OPEN ↔ INVESTIGATING → RESOLVED → CLOSED, RESOLVED → OPEN (reopen), CLOSED terminal. Assignment restricted to enabled users holding `ALERTS_MANAGE`. Notes are appended as `[timestamp - user] text`.
+* **Incidents:** created manually or by escalating an alert (once; the alert is acknowledged and linked). Status machine (enforced, 409 otherwise): OPEN ↔ INVESTIGATING; OPEN or INVESTIGATING → RESOLVED; RESOLVED → OPEN (reopen) or CLOSED; CLOSED terminal; same-state updates rejected. Assignment restricted to enabled users holding `ALERTS_MANAGE`. Notes are appended as `[timestamp - user] text`.
 
 ---
 
