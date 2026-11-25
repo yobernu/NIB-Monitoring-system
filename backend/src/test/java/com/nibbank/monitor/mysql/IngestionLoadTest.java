@@ -207,11 +207,17 @@ class IngestionLoadTest {
         };
     }
 
-    /** ~lines total: one line per transaction per node plus ~5 % infrastructure noise, spread over 30 days. */
+    /**
+     * About {@code lines} physical lines over 30 days, shaped like the real deliveries: the SuperApp file in NLog layout
+     * with CRLF line ends, a pretty-printed JSON payload on every fifth entry (customer fields only there) and EF Core
+     * DEBUG chatter with its SQL (filtered); WSO2 / EthSwitch bracketed XML; T24 structured text; Java and .NET stack
+     * traces on failures.
+     */
     private static Map<String, Path> generate(Path dir, int lines) throws Exception {
-        int transactions = (int) Math.round(lines / 4.0 / 1.05);
+        int transactions = (int) Math.round(lines / 5.6);
         LocalDateTime base = LocalDateTime.now().minusDays(30);
         double stepMs = 30.0 * 24 * 3600 * 1000 / transactions;
+        DateTimeFormatter nlog = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSSS");
         Map<String, Path> files = new LinkedHashMap<>();
         for (String s : List.of("nib-superapp-srv01", "nib-wso2-esb01", "nib-t24-core01", "nib-ethswitch-gw01")) {
             files.put(s, dir.resolve(s + ".log"));
@@ -229,9 +235,15 @@ class IngestionLoadTest {
                 String purpose = PURPOSES[i % PURPOSES.length];
                 boolean failed = i % 33 == 0;
                 boolean critical = i % 211 == 0;
-                superapp.write(t0.format(TS) + " | INFO | nib-superapp-srv01 | TransferService | " + tx + " | " + phone + " | " + account
-                    + " | " + amount + " | " + purpose + " by customer");
-                superapp.newLine();
+                superapp.write(t0.format(nlog) + "|1001|INFO|Nib.Api.TransferController|" + purpose + " by customer " + tx + "\r\n");
+                if (i % 5 == 0) {
+                    superapp.write("{\r\n  \"phoneNumber\": \"" + phone + "\",\r\n  \"accountNumber\": \"" + account
+                        + "\",\r\n  \"amount\": \"" + amount + "\"\r\n}\r\n");
+                }
+                if (i % 10 == 0) {
+                    superapp.write(t0.plusNanos(5_000_000).format(nlog) + "|20101|DEBUG|Microsoft.EntityFrameworkCore.Database.Command|Executed DbCommand (3ms)\r\n"
+                        + "SELECT \"t\".\"Id\", \"t\".\"Amount\" FROM \"Transfers\" AS \"t\"\r\n");
+                }
                 wso2.write("[" + t0.plusNanos(120_000_000).format(TS) + "] [INFO] [nib-wso2-esb01] [MediatorService] <TransactionId>" + tx
                     + "</TransactionId><PhoneNumber>" + phone + "</PhoneNumber><SenderAccount>" + account + "</SenderAccount><Amount>" + amount
                     + "</Amount><Message>" + purpose + " routed to T24 core</Message>");
@@ -239,17 +251,17 @@ class IngestionLoadTest {
                 t24.write(t0.plusNanos(900_000_000).format(TS) + (failed ? " [ERROR] " : " [INFO] ") + "nib-t24-core01 T24Posting: " + tx
                     + (failed ? " debit rejected: Insufficient funds (51)" : " Account " + account + " debited " + amount + " ETB ledger updated"));
                 t24.newLine();
+                if (failed) {
+                    t24.write("com.temenos.t24.PostingException: insufficient funds");
+                    t24.newLine();
+                    t24.write("\tat com.temenos.t24.Posting.debit(Posting.java:42)");
+                    t24.newLine();
+                }
                 ips.write("[" + t0.plusSeconds(1).format(TS) + "] [" + (critical ? "CRITICAL" : "INFO") + "] [nib-ethswitch-gw01] [IpsProtocolHandler] <TransactionId>"
                     + tx + "</TransactionId><SenderAccount>" + account + "</SenderAccount><Amount>" + amount + "</Amount><ResponseCode>"
                     + (critical ? "96" : "00") + "</ResponseCode><Message>" + (critical ? "National switch link dropped" : "Interbank transaction authorized by EthSwitch")
                     + "</Message>");
                 ips.newLine();
-                if (i % 20 == 0) {
-                    for (BufferedWriter w : List.of(superapp, wso2, t24, ips)) {
-                        w.write("   at System.Net.Http.HttpClient.SendAsync(HttpRequestMessage request)");
-                        w.newLine();
-                    }
-                }
             }
         }
         return files;

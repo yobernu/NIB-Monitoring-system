@@ -441,3 +441,31 @@ describe('LogViewer — Phase 3 search strategy, capped totals and errors', () =
     await waitFor(() => expect(logsApi.exportCsv).toHaveBeenCalledWith({ search: '+251911223344', searchIn: 'CUSTOMER' }));
   });
 });
+
+describe('LogViewer — FR-3.2 customer account verification', () => {
+  it('the business filter explains the 7000-series rule', () => {
+    setup();
+    const toggle = screen.getByRole('switch', { name: /business transactions only/i });
+    expect(toggle).toHaveAccessibleDescription(/7000-series customer account/);
+  });
+
+  it('the detail dialog shows whether the account was verified before masking', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <LogViewer
+        logs={[
+          { ...logs[0], id: 7, message: 'verified one', customerAccountVerified: true },
+          { ...logs[0], id: 8, message: 'unverified one', accountNumber: '1234****5678', customerAccountVerified: false },
+        ]}
+        totalItems={2} totalPages={1} currentPage={0} filters={defaultFilters}
+        onFilterChange={vi.fn()} onPageChange={vi.fn()} onSelectTx={vi.fn()}
+      />,
+      { user: PERSONAS.operator }
+    );
+    await user.click(screen.getByText('verified one'));
+    expect(within(screen.getByRole('dialog', { name: 'Log entry #7' })).getByText('Verified 7000-series')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByText('unverified one'));
+    expect(within(screen.getByRole('dialog', { name: 'Log entry #8' })).getByText('Unverified account')).toBeInTheDocument();
+  });
+});

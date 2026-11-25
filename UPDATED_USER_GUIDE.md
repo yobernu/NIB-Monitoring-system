@@ -60,7 +60,7 @@ Never share your account. Every sensitive action is recorded under your name.
 Headline figures (log volume by level, transactions, average latency, active alerts), trend charts for the last 24 hours, 7 days or 30 days, and infrastructure health per node. Operators and administrators can *Upload log* from here (see 5.4).
 
 ### 5.2 Logs
-* **Filters:** *Mode* (All / Online / History), *Business transactions only* (entries with a transaction ID **and** a Nib 7000-series customer account; such entries show a *verified account* badge), *Server*, *Level*.
+* **Filters:** *Mode* (All / Online / History), *Business transactions only* (entries with a transaction ID **and** a Nib 7000-series customer account; the details show a *Verified 7000-series* badge), *Server*, *Level*.
 * **Search** with *Search in*:
 
 | Search in | Use for | Example |

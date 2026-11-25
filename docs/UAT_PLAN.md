@@ -91,7 +91,7 @@ For each step mark **P** (pass) or **F** (fail). For a failure, note the defect 
 | 1-3 | Click the transaction ID | Transaction dialog: status Failed, failure reason mentions insufficient funds, hops in time order with per-hop latency | |
 | 1-4 | Transactions → search `TX-NIB-10001` → open | Success, 4 hops, end-to-end time ≈ 450 ms | |
 | 1-5 | Logs → *Search in: Auto* → `timeout` | Lines with a word starting with "timeout", e.g. "Downstream gateway timeout reported…" for TX-NIB-10004 (word search: "timed out" is a different word) | |
-| 1-6 | Logs → *Business transactions only* on; Level = ERROR | Only ERROR entries that carry a transaction ID and a 7000-series customer account (badge *verified account* in the details) | |
+| 1-6 | Logs → *Business transactions only* on; Level = ERROR | Only ERROR entries that carry a transaction ID and a 7000-series customer account (badge *Verified 7000-series* in the details) | |
 | 1-7 | Logs → Server = nib-t24-core01, Mode = Online | Only T24 lines | |
 | 1-8 | Repeat 1-1 and 1-3 as persona S | Same results, all customer data masked; no Unmask action, no Export button | |
 

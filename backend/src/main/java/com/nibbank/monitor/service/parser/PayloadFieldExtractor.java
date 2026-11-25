@@ -3,6 +3,7 @@ package com.nibbank.monitor.service.parser;
 import com.nibbank.monitor.util.Amounts;
 import com.nibbank.monitor.util.TransactionRefs;
 
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -81,19 +82,28 @@ public final class PayloadFieldExtractor {
             return;
         }
         String text = unescape(body);
+        // Cheap pre-checks: a pattern only runs when the text can contain what it looks for (most entries are plain
+        // text, and SuperApp alone delivers millions of entries a day)
+        String lower = text.toLowerCase(Locale.ROOT);
+        boolean xml = text.indexOf('<') >= 0;
+        boolean json = text.indexOf('"') >= 0;
 
         if (r.getTransactionId() == null) {
-            r.setTransactionId(transactionReference(text));
+            r.setTransactionId(transactionReference(text, lower, xml, json));
         }
-        setIfNull(r.getIpsMessageId(), first(IPS_MSG, text), r::setIpsMessageId);
-        String isoStatus = first(TX_STATUS, text);
+        if (xml && (text.contains("MsgId") || text.contains("BizMsgIdr"))) {
+            setIfNull(r.getIpsMessageId(), first(IPS_MSG, text), r::setIpsMessageId);
+        }
+        String isoStatus = xml && (text.contains("TxSts") || text.contains("GrpSts")) ? first(TX_STATUS, text) : null;
         if (isoStatus != null) {
-            r.setExecutionStatus(isoStatus.toUpperCase());
-        } else {
+            r.setExecutionStatus(isoStatus.toUpperCase(Locale.ROOT));
+        } else if (json && lower.contains("status\"")) {
             setIfNull(r.getExecutionStatus(), first(JSON_STATUS, text), r::setExecutionStatus);
         }
-        setIfNull(r.getResponseCode(), first(RESPONSE_CODE, text), r::setResponseCode);
-        if (r.getReasonText() == null) {
+        if (lower.contains("code") || lower.contains("rc=") || lower.contains("rc:") || lower.contains("rc =")) {
+            setIfNull(r.getResponseCode(), first(RESPONSE_CODE, text), r::setResponseCode);
+        }
+        if (r.getReasonText() == null && xml && (text.contains("Rsn>") || text.contains("AddtlInf"))) {
             String code = first(REASON_CODE, text);
             String extra = first(REASON_TEXT, text);
             if (code != null || extra != null) {
@@ -101,7 +111,7 @@ public final class PayloadFieldExtractor {
             }
         }
 
-        if (r.getAmount() == null) {
+        if (r.getAmount() == null && xml && text.contains("Amt")) {
             Matcher iso = ISO_AMOUNT.matcher(text);
             if (iso.find()) {
                 Amounts.parse(iso.group(2)).ifPresent(r::setAmount);
@@ -111,53 +121,101 @@ public final class PayloadFieldExtractor {
                 }
             }
         }
-        for (Pattern p : new Pattern[] {TAG_AMOUNT, JSON_AMOUNT, TEXT_AMOUNT}) {
-            if (r.getAmount() == null) {
-                String v = first(p, text);
-                if (v != null) {
-                    Amounts.parse(v).ifPresent(r::setAmount);
-                }
+        if (r.getAmount() == null && xml && (text.contains("Amount>") || text.contains("Amt>"))) {
+            amount(first(TAG_AMOUNT, text), r);
+        }
+        if (r.getAmount() == null && json && (lower.contains("amount\"") || lower.contains("\"amt\""))) {
+            amount(first(JSON_AMOUNT, text), r);
+        }
+        if (r.getAmount() == null && (lower.contains("amount") || lower.contains("amt") || lower.contains("debited") || lower.contains("credited"))) {
+            amount(first(TEXT_AMOUNT, text), r);
+        }
+        if ((xml && (text.contains("Currency>") || text.contains("Ccy>"))) || (json && lower.contains("\"currency\""))) {
+            setIfNull(r.getCurrency(), first(CURRENCY, text), r::setCurrency);
+        }
+
+        boolean accountWord = lower.contains("acc") || lower.contains("a/c");
+        if (xml && text.contains("DbtrAcct")) {
+            setIfNull(r.getAccountNumber(), first(DEBTOR_ACCOUNT, text), r::setAccountNumber);
+        }
+        if ((xml || json) && accountWord) {
+            setIfNull(r.getAccountNumber(), first(SOURCE_ACCOUNT_KEY, text), r::setAccountNumber);
+        }
+        if (accountWord) {
+            setIfNull(r.getAccountNumber(), first(TEXT_ACCOUNT, text), r::setAccountNumber);
+        }
+        if (xml && text.contains("CdtrAcct")) {
+            setIfNull(r.getCreditorAccount(), first(CREDITOR_ACCOUNT, text), r::setCreditorAccount);
+        }
+        if ((xml || json) && accountWord) {
+            setIfNull(r.getCreditorAccount(), first(CREDITOR_ACCOUNT_KEY, text), r::setCreditorAccount);
+        }
+        if ((xml || json) && (lower.contains("phone") || lower.contains("msisdn") || lower.contains("mobile"))) {
+            setIfNull(r.getPhoneNumber(), first(PHONE_KEY, text), r::setPhoneNumber);
+        }
+        if (text.contains("251") || text.contains("09") || text.contains("07")) {
+            setIfNull(r.getPhoneNumber(), first(TEXT_PHONE, text), r::setPhoneNumber);
+        }
+        if (xml) {
+            if (text.contains("Dbtr")) {
+                setIfNull(r.getDebtorName(), first(DEBTOR_NAME, text), r::setDebtorName);
+            }
+            if (text.contains("Cdtr")) {
+                setIfNull(r.getCreditorName(), first(CREDITOR_NAME, text), r::setCreditorName);
+            }
+            if (text.contains("InstgAgt")) {
+                setIfNull(r.getSenderBank(), first(SENDER_BANK, text), r::setSenderBank);
+            }
+            if (text.contains("InstdAgt")) {
+                setIfNull(r.getReceiverBank(), first(RECEIVER_BANK, text), r::setReceiverBank);
+            }
+            if (text.contains("Ustrd")) {
+                setIfNull(r.getRemarks(), first(REMARKS, text), r::setRemarks);
+            }
+            if (text.contains("Exception>") || text.contains("StackTrace>")) {
+                setIfNull(r.getExceptionDetails(), first(EXCEPTION, text), r::setExceptionDetails);
+            }
+            if (text.contains("Message>") || text.contains("Msg>") || text.contains("Description>")) {
+                setIfNull(r.getMessage(), first(MESSAGE, text), r::setMessage);
             }
         }
-        setIfNull(r.getCurrency(), first(CURRENCY, text), r::setCurrency);
+    }
 
-        setIfNull(r.getAccountNumber(), first(DEBTOR_ACCOUNT, text), r::setAccountNumber);
-        setIfNull(r.getAccountNumber(), first(SOURCE_ACCOUNT_KEY, text), r::setAccountNumber);
-        setIfNull(r.getAccountNumber(), first(TEXT_ACCOUNT, text), r::setAccountNumber);
-        setIfNull(r.getCreditorAccount(), first(CREDITOR_ACCOUNT, text), r::setCreditorAccount);
-        setIfNull(r.getCreditorAccount(), first(CREDITOR_ACCOUNT_KEY, text), r::setCreditorAccount);
-        setIfNull(r.getPhoneNumber(), first(PHONE_KEY, text), r::setPhoneNumber);
-        setIfNull(r.getPhoneNumber(), first(TEXT_PHONE, text), r::setPhoneNumber);
-        setIfNull(r.getDebtorName(), first(DEBTOR_NAME, text), r::setDebtorName);
-        setIfNull(r.getCreditorName(), first(CREDITOR_NAME, text), r::setCreditorName);
-        setIfNull(r.getSenderBank(), first(SENDER_BANK, text), r::setSenderBank);
-        setIfNull(r.getReceiverBank(), first(RECEIVER_BANK, text), r::setReceiverBank);
-        setIfNull(r.getRemarks(), first(REMARKS, text), r::setRemarks);
-        setIfNull(r.getExceptionDetails(), first(EXCEPTION, text), r::setExceptionDetails);
-        setIfNull(r.getMessage(), first(MESSAGE, text), r::setMessage);
+    private static void amount(String value, ParsedLogResult r) {
+        if (value != null) {
+            Amounts.parse(value).ifPresent(r::setAmount);
+        }
+    }
+
+    static String transactionReference(String text) {
+        return transactionReference(text, text.toLowerCase(Locale.ROOT), text.indexOf('<') >= 0, text.indexOf('"') >= 0);
     }
 
     /** FT reference preferred (the key shared by WSO2, EthSwitch and T24), then explicit identifiers, then TX refs. */
-    static String transactionReference(String text) {
-        String explicit = first(REF_TAG, text);
-        if (explicit == null) {
+    private static String transactionReference(String text, String lower, boolean xml, boolean json) {
+        String explicit = xml && (lower.contains("txid>") || lower.contains("endtoendid>") || lower.contains("transactionnumber>")
+            || lower.contains("transactionid>") || lower.contains("txnid>")) ? first(REF_TAG, text) : null;
+        if (explicit == null && json && (lower.contains("transactionnumber\"") || lower.contains("transactionid\"")
+                || lower.contains("txid\"") || lower.contains("transactionref\"") || lower.contains("ftreference\""))) {
             explicit = first(REF_JSON, text);
         }
-        String requestFt = TransactionRefs.findFt(String.valueOf(first(REQUEST_ID, text))).orElse(null);
-        String anyFt = TransactionRefs.findFt(text).orElse(null);
+        boolean mayHaveFt = text.contains("FT");
+        String requestFt = mayHaveFt && json && (lower.contains("requestid\"") || lower.contains("correlationid\""))
+            ? TransactionRefs.findFt(String.valueOf(first(REQUEST_ID, text))).orElse(null) : null;
         if (explicit != null && TransactionRefs.findFt(explicit).isPresent()) {
             return TransactionRefs.findFt(explicit).get();
         }
         if (requestFt != null) {
             return requestFt;
         }
+        String anyFt = mayHaveFt ? TransactionRefs.findFt(text).orElse(null) : null;
         if (anyFt != null) {
             return anyFt;
         }
         if (explicit != null) {
-            return explicit.endsWith(";1") ? explicit.substring(0, explicit.length() - 2) : explicit;
+            return explicit.replaceFirst(";\\d+$", "");
         }
-        return TransactionRefs.findTx(text).orElse(null);
+        return text.contains("TX") ? TransactionRefs.findTx(text).orElse(null) : null;
     }
 
     private static String first(Pattern pattern, String text) {

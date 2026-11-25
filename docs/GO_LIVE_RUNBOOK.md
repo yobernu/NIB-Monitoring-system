@@ -19,7 +19,7 @@ Status of the system at the start of this runbook: pre-production, pending UAT s
 | 4 | Retention periods decided (logs, traces, alerts, archived deliveries) or retention left disabled | Compliance | [ ] |
 | 4a | **T24 parser signed off on a real, anonymised T24 log sample** (no production T24 sample was available during development): the format check (`RealSampleFormatCheckTest`) reports no skipped entries for the sample and the transaction references and levels are recognised | Application owner, T24 team | [ ] |
 | 4b | Each node's time zone confirmed (or confirmed to log with an offset) and entered in its ingestion profile | Node owners | [ ] |
-| 4c | Credentials found in source logs during analysis (e.g. `password = …` lines in the WSO2 log) rotated by their owners; those systems stop logging secrets | System owners, information security | [ ] |
+| 4c | Credentials found in source logs during analysis (WSO2 and SuperApp logs contain credential-like values, see SECURITY_REVIEW F-1) rotated by their owners; those systems stop logging secrets | System owners, information security | [ ] |
 | 4d | Real production log samples used for analysis removed from developer workstations (or kept only on an encrypted, access-controlled volume) | Development lead | [ ] |
 | 5 | Change request approved, maintenance window booked | Change manager | [ ] |
 

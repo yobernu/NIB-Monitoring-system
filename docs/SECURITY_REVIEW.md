@@ -133,7 +133,7 @@ Expected result per role: ✓ allowed, ✗ `403`. Every `/api/**` request withou
 
 | # | Finding | Severity | Owner | Resolution / risk acceptance | Closed |
 | :--- | :--- | :--- | :--- | :--- | :---: |
-| F-1 | A production WSO2 log examined during development contained `password = …` lines (credentials written by the source system) | High (source system) | WSO2 owner | Rotate the exposed credentials; stop logging them. NiB Monitor now redacts such values before storage (3.3a) | [ ] |
+| F-1 | Production logs examined during development contain credential-like values written by the source systems: the format check (counts only) found 162 such entries in one WSO2 day and about 46,000 in two SuperApp days (`password` / `pin` / `otp` / `token`-style keys with values) | High (source systems) | WSO2 and SuperApp owners | Identify and rotate exposed credentials; stop logging secrets. NiB Monitor redacts such values before storage and counts them per job (3.3a) | [ ] |
 | F-2 | Real production log samples with customer data were present on a development workstation (git-ignored, never in fixtures) | Medium | Development lead | Remove or move to an encrypted, access-controlled volume (runbook 1.1 #4d) | [ ] |
 | | | | | | [ ] |
 

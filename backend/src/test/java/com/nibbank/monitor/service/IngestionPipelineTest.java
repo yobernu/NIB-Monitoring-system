@@ -277,4 +277,83 @@ class IngestionPipelineTest extends AbstractIntegrationTest {
         long seedAfter = jdbc.queryForObject("SELECT next_val FROM id_generators WHERE gen_name = 'logs'", Long.class);
         assertTrue(seedAfter >= seedBefore, "generator row must never move backwards");
     }
+
+    /** A realistic NLog-style fixture: CRLF, multi-line JSON and stack traces, framework noise, unreadable entries. */
+    private static String messyFixture() {
+        StringBuilder sb = new StringBuilder("cut-off tail of an earlier entry\r\n");
+        for (int i = 0; i < 60; i++) {
+            String ts = String.format("2026-10-01 10:%02d:%02d.%04d", i / 60, i % 60, i);
+            switch (i % 6) {
+                case 0 -> sb.append(ts).append("|1|INFO|Nib.Payments.P2P|P2P request ").append(i).append("\r\n")
+                    .append("{\r\n  \"requestId\": \"FT26274A").append(String.format("%04d", i)).append("\",\r\n  \"amount\": \"1,250.00\"\r\n}\r\n");
+                case 1 -> sb.append(ts).append("|2|ERROR|Nib.Payments.Gateway|Call failed ").append(i).append("\r\n")
+                    .append("System.Net.Http.HttpRequestException: refused\r\n   at Nib.Gateway.Send()\r\n");
+                case 2 -> sb.append(ts).append("|3|DEBUG|Microsoft.EntityFrameworkCore.Database.Command|Executed DbCommand (3ms)\r\n")
+                    .append("SELECT \"t\".\"Id\" FROM \"Transfers\" AS \"t\"\r\n");
+                case 3 -> sb.append("2026-13-01 10:00:00.0000|4|INFO|Nib.Api|bad month ").append(i).append("\r\n");
+                case 4 -> sb.append(ts).append("|5|WARN|Nib.Api|slow ").append(i).append(" password = s3cret").append(i).append("\r\n");
+                default -> sb.append(ts).append("|6|INFO|Nib.Api|plain ").append(i).append("\r\n\r\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    private List<String> storedRows() {
+        return logRepo.findAll().stream()
+            .map(e -> e.getTimestamp() + "|" + e.getLogLevel() + "|" + e.getMessage() + "|" + e.getExceptionDetails() + "|" + e.getTransactionId())
+            .sorted().toList();
+    }
+
+    @Test
+    @DisplayName("Property: a crash at any byte and a resume store exactly the rows of one clean pass; counters add up")
+    void randomCrashPointsMatchACleanPass() throws Exception {
+        String content = messyFixture();
+        byte[] all = content.getBytes(StandardCharsets.UTF_8);
+
+        IngestionJob clean = newJob();
+        LogIngestionService.Result cleanRun = pipeline(4).ingest(bytes(content), node("nib-superapp-srv01"), true, clean.getId(), 0, 0);
+        List<String> expected = storedRows();
+        long lines = content.split("\r\n", -1).length - 1; // the fixture ends with CRLF
+        assertEquals(lines, cleanRun.linesRead());
+        assertEquals(all.length, cleanRun.processedBytes());
+        IngestionJob cleanJob = jobs.findById(clean.getId()).orElseThrow();
+        assertEquals(10, cleanJob.getRedactedCount(), "every 'password =' entry redacted");
+        assertTrue(expected.stream().noneMatch(r -> r.contains("s3cret")), "no secret stored");
+        // 60 entries + 1 orphan line: stored + filtered + skipped
+        assertEquals(61, cleanJob.getIngestedCount() + cleanJob.getFilteredCount() + cleanJob.getSkippedCount());
+
+        java.util.Random random = new java.util.Random(20261125L);
+        for (int run = 0; run < 12; run++) {
+            jdbc.update("DELETE FROM transaction_hops");
+            jdbc.update("DELETE FROM transaction_traces");
+            jdbc.update("DELETE FROM alerts");
+            jdbc.update("DELETE FROM logs");
+            IngestionJob job = newJob();
+            int cut = 1 + random.nextInt(all.length - 1);
+            InputStream failing = new InputStream() {
+                private int pos;
+                @Override public int read() throws IOException {
+                    if (pos >= cut) {
+                        throw new IOException("disk error at " + cut);
+                    }
+                    return all[pos++] & 0xFF;
+                }
+            };
+            try {
+                pipeline(4).ingest(failing, node("nib-superapp-srv01"), true, job.getId(), 0, 0);
+            } catch (IOException expectedCrash) {
+                // the crash
+            }
+            IngestionJob crashed = jobs.findById(job.getId()).orElseThrow();
+            assertTrue(crashed.getProcessedBytes() <= cut, "never commits past what was read");
+            pipeline(4).ingest(bytes(content), node("nib-superapp-srv01"), true, job.getId(), crashed.getLinesRead(), crashed.getProcessedBytes());
+            assertEquals(expected, storedRows(), "crash at byte " + cut);
+            IngestionJob done = jobs.findById(job.getId()).orElseThrow();
+            assertEquals(all.length, done.getProcessedBytes(), "crash at byte " + cut);
+            assertEquals(lines, done.getLinesRead(), "crash at byte " + cut);
+            assertEquals(List.of(cleanJob.getIngestedCount(), cleanJob.getFilteredCount(), cleanJob.getSkippedCount(), cleanJob.getRedactedCount()),
+                List.of(done.getIngestedCount(), done.getFilteredCount(), done.getSkippedCount(), done.getRedactedCount()),
+                "counters after a crash at byte " + cut + " equal one clean pass");
+        }
+    }
 }
