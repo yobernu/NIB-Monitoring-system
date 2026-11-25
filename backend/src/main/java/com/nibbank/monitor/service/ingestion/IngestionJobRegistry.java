@@ -40,6 +40,22 @@ public class IngestionJobRegistry {
         this.clock = clock;
     }
 
+    /** Jobs whose committed content another delivery of the node may continue (COMPLETED, or FAILED part-way). */
+    static final Set<Status> EXTENDABLE = EnumSet.of(Status.COMPLETED, Status.FAILED);
+
+    /**
+     * Prefix lengths to fingerprint in a new file of {@code node}: the committed sizes of the node's recent jobs.
+     * Read without the lock; the decision itself is re-checked under it.
+     */
+    @Transactional(readOnly = true)
+    public Set<Long> candidatePrefixLengths(String node) {
+        Set<Long> lengths = new java.util.TreeSet<>();
+        for (IngestionJob j : jobs.findTop50ByServerNameAndStatusInAndPrefixLengthGreaterThanOrderByIdDesc(node, EXTENDABLE, 0)) {
+            lengths.add(j.getPrefixLength());
+        }
+        return lengths;
+    }
+
     /** Outcome of a watcher claim: a new CLAIMING job, or a DUPLICATE job pointing at {@code duplicateOf}. */
     public record Claim(IngestionJob job, IngestionJob duplicateOf) {
 
@@ -51,7 +67,8 @@ public class IngestionJobRegistry {
     /** A spooled upload: 409 DUPLICATE_FILE, 503 INGESTION_QUEUE_FULL, else a QUEUED job. */
     @Transactional
     public IngestionJob registerUpload(String fileName, String node, String format, String checksum, long size,
-                                       String spoolPath, String username, int maxQueuedUploads) {
+                                       String spoolPath, String username, int maxQueuedUploads,
+                                       java.util.Map<Long, String> prefixDigests) {
         nodes.lockByName(node);
         List<IngestionJob> existing = jobs.findByChecksumSha256AndServerNameAndStatusInOrderByIdDesc(checksum, node, BLOCKS_DUPLICATE);
         if (!existing.isEmpty()) {
@@ -67,7 +84,9 @@ public class IngestionJobRegistry {
         IngestionJob job = new IngestionJob(Source.UPLOAD, fileName, node, format, true, checksum, size, username);
         job.setStatus(Status.QUEUED);
         job.setSpoolPath(spoolPath);
-        continueFailedAttempt(job);
+        if (!continueFailedAttempt(job)) {
+            continueEarlierContent(job, size, prefixDigests);
+        }
         return jobs.save(job);
     }
 
@@ -77,7 +96,7 @@ public class IngestionJobRegistry {
      */
     @Transactional
     public Claim claimWatcherFile(WatchFolderLayout layout, String fileName, String node, String format, String checksum,
-                                  long contentBytes, String sourceRelative) {
+                                  long contentBytes, String sourceRelative, java.util.Map<Long, String> prefixDigests) {
         nodes.lockByName(node);
         List<IngestionJob> existing = jobs.findByChecksumSha256AndServerNameAndStatusInOrderByIdDesc(checksum, node, BLOCKS_DUPLICATE);
         IngestionJob job = new IngestionJob(Source.WATCHER, fileName, node, format, true, checksum, contentBytes, null);
@@ -94,7 +113,9 @@ public class IngestionJobRegistry {
         job.setStatus(Status.CLAIMING);
         job = jobs.save(job);
         job.setSpoolPath(layout.processingTarget(node, job.getId(), fileName).toString());
-        continueFailedAttempt(job);
+        if (!continueFailedAttempt(job)) {
+            continueEarlierContent(job, contentBytes, prefixDigests);
+        }
         return new Claim(jobs.save(job), null);
     }
 
@@ -147,10 +168,10 @@ public class IngestionJobRegistry {
     }
 
     /** A new attempt at content whose previous job failed starts where that job stopped (no duplicates). */
-    private void continueFailedAttempt(IngestionJob job) {
-        jobs.findFirstByChecksumSha256AndServerNameAndStatusInOrderByIdDesc(job.getChecksumSha256(), job.getServerName(),
+    private boolean continueFailedAttempt(IngestionJob job) {
+        return jobs.findFirstByChecksumSha256AndServerNameAndStatusInOrderByIdDesc(job.getChecksumSha256(), job.getServerName(),
                 EnumSet.of(Status.FAILED))
-            .ifPresent(previous -> {
+            .map(previous -> {
                 job.setLinesRead(previous.getLinesRead());
                 job.setProcessedBytes(previous.getProcessedBytes());
                 job.setStartOffset(previous.getProcessedBytes());
@@ -160,6 +181,30 @@ public class IngestionJobRegistry {
                 job.setRedactedCount(previous.getRedactedCount());
                 job.setFutureDatedCount(previous.getFutureDatedCount());
                 job.setHistoricalErrorCount(previous.getHistoricalErrorCount());
+                return true;
+            })
+            .orElse(false);
+    }
+
+    /**
+     * Append detection: a growing log delivered again, or a rotated file that starts with an earlier delivery,
+     * continues after the longest committed prefix of an earlier job of the node whose fingerprint matches —
+     * the content already stored is not stored again.
+     */
+    private void continueEarlierContent(IngestionJob job, long contentBytes, java.util.Map<Long, String> prefixDigests) {
+        if (prefixDigests == null || prefixDigests.isEmpty()) {
+            return;
+        }
+        jobs.findTop50ByServerNameAndStatusInAndPrefixLengthGreaterThanOrderByIdDesc(job.getServerName(), EXTENDABLE, 0).stream()
+            // the prefix is always the job's committed position, so its line count is the job's lines read
+            .filter(base -> base.getPrefixLength() == base.getProcessedBytes() && base.getPrefixLength() < contentBytes
+                && base.getPrefixSha256() != null && base.getPrefixSha256().equals(prefixDigests.get(base.getPrefixLength())))
+            .max(java.util.Comparator.comparingLong(IngestionJob::getPrefixLength).thenComparing(IngestionJob::getId))
+            .ifPresent(base -> {
+                job.setExtendsJobId(base.getId());
+                job.setStartOffset(base.getPrefixLength());
+                job.setProcessedBytes(base.getPrefixLength());
+                job.setLinesRead(base.getLinesRead());
             });
     }
 

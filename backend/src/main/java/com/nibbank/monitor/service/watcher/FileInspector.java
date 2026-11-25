@@ -10,7 +10,11 @@ import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.zip.ZipException;
 
 /**
@@ -38,11 +42,15 @@ public final class FileInspector {
 
     private static final int SNIFF = 8192;
 
-    /** {@code rejectCode} null = accepted, with the content checksum and size. */
-    public record Inspection(String rejectCode, String detail, String checksum, long contentBytes) {
+    /**
+     * {@code rejectCode} null = accepted, with the content checksum and size, and the SHA-256 of the content's first
+     * {@code n} bytes for every requested prefix length {@code n} (append detection).
+     */
+    public record Inspection(String rejectCode, String detail, String checksum, long contentBytes,
+                             Map<Long, String> prefixDigests) {
 
         static Inspection reject(String code, String detail) {
-            return new Inspection(code, detail, null, 0);
+            return new Inspection(code, detail, null, 0, Map.of());
         }
 
         public boolean accepted() {
@@ -54,6 +62,11 @@ public final class FileInspector {
     }
 
     public static Inspection inspect(Path file, boolean gzip, long maxBytes, int maxGzipRatio) throws IOException {
+        return inspect(file, gzip, maxBytes, maxGzipRatio, Set.of());
+    }
+
+    public static Inspection inspect(Path file, boolean gzip, long maxBytes, int maxGzipRatio, Set<Long> prefixLengths)
+            throws IOException {
         BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         if (attrs.isSymbolicLink()) {
             return Inspection.reject(LINK_NOT_ALLOWED, "Symbolic links are not ingested; deliver the file itself.");
@@ -70,24 +83,9 @@ public final class FileInspector {
         if (attrs.size() > maxBytes) {
             return Inspection.reject(FILE_TOO_LARGE, "The file is larger than the " + maxBytes + "-byte limit.");
         }
-        MessageDigest digest = sha256();
-        long total = 0;
-        boolean binary = false;
-        byte[] buf = new byte[64 * 1024];
+        Fingerprint fp;
         try (InputStream in = openContent(file, gzip, maxBytes, maxGzipRatio)) {
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                if (total < SNIFF) {
-                    for (int i = 0; i < Math.min(n, (int) (SNIFF - total)); i++) {
-                        if (buf[i] == 0) {
-                            binary = true;
-                            break;
-                        }
-                    }
-                }
-                digest.update(buf, 0, n);
-                total += n;
-            }
+            fp = fingerprint(in, prefixLengths);
         } catch (BoundedGzipInputStream.LimitExceededException e) {
             return Inspection.reject(BoundedGzipInputStream.LimitExceededException.GZIP_LIMIT, "Refused: " + e.getMessage() + ".");
         } catch (ZipException | java.io.EOFException e) {
@@ -96,13 +94,58 @@ public final class FileInspector {
             }
             return Inspection.reject(CORRUPT_GZIP, "The gzip file is corrupt or truncated.");
         }
-        if (total == 0) {
+        if (fp.size() == 0) {
             return Inspection.reject(EMPTY_FILE, "The file has no content.");
         }
-        if (binary) {
+        if (fp.binary()) {
             return Inspection.reject(BINARY_FILE, "The file contains binary data, not log text.");
         }
-        return new Inspection(null, null, HexFormat.of().formatHex(digest.digest()), total);
+        return new Inspection(null, null, fp.sha256(), fp.size(), fp.prefixDigests());
+    }
+
+    /** SHA-256 of a whole stream, of selected prefixes of it, its size and whether it looks binary. */
+    public record Fingerprint(String sha256, long size, Map<Long, String> prefixDigests, boolean binary) {
+    }
+
+    public static Fingerprint fingerprint(InputStream in, Set<Long> prefixLengths) throws IOException {
+        MessageDigest digest = sha256();
+        TreeSet<Long> pending = new TreeSet<>();
+        prefixLengths.stream().filter(n -> n != null && n > 0).forEach(pending::add);
+        Map<Long, String> prefixes = new HashMap<>();
+        long total = 0;
+        boolean binary = false;
+        byte[] buf = new byte[64 * 1024];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            if (total < SNIFF) {
+                for (int i = 0; i < Math.min(n, (int) (SNIFF - total)); i++) {
+                    if (buf[i] == 0) {
+                        binary = true;
+                        break;
+                    }
+                }
+            }
+            int off = 0;
+            // snapshot the digest exactly at each requested prefix length inside this buffer
+            while (!pending.isEmpty() && pending.first() <= total + n) {
+                long boundary = pending.pollFirst();
+                int upTo = (int) (boundary - total);
+                digest.update(buf, off, upTo - off);
+                off = upTo;
+                prefixes.put(boundary, HexFormat.of().formatHex(cloneOf(digest).digest()));
+            }
+            digest.update(buf, off, n - off);
+            total += n;
+        }
+        return new Fingerprint(HexFormat.of().formatHex(digest.digest()), total, prefixes, binary);
+    }
+
+    private static MessageDigest cloneOf(MessageDigest d) {
+        try {
+            return (MessageDigest) d.clone();
+        } catch (CloneNotSupportedException e) {
+            throw new IllegalStateException("SHA-256 digest cannot be cloned", e);
+        }
     }
 
     /** The file's content: opened without following links, decompressed (with limits) for gzip files. */

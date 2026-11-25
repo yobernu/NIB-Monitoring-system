@@ -74,4 +74,10 @@ public interface IngestionJobRepository extends JpaRepository<IngestionJob, Long
                                                                                Collection<Status> statuses);
 
     Optional<IngestionJob> findFirstBySpoolPathAndStatusIn(String spoolPath, Collection<Status> statuses);
+
+    /** Recent jobs of a node with a committed prefix fingerprint (append-detection candidates). */
+    List<IngestionJob> findTop50ByServerNameAndStatusInAndPrefixLengthGreaterThanOrderByIdDesc(String serverName,
+                                                                                            Collection<Status> statuses, long minPrefix);
+
+    boolean existsByExtendsJobId(Long extendsJobId);
 }

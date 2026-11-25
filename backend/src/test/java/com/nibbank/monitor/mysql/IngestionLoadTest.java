@@ -91,7 +91,7 @@ class IngestionLoadTest {
         for (Map.Entry<String, Path> e : files.entrySet()) {
             Path f = e.getValue();
             IngestionJobRegistry.Claim claim = registry.claimWatcherFile(layout, f.getFileName().toString(), e.getKey(),
-                format(e.getKey()), IngestionJobService.sha256(f), Files.size(f), e.getKey() + "/" + f.getFileName());
+                format(e.getKey()), IngestionJobService.sha256(f), Files.size(f), e.getKey() + "/" + f.getFileName(), java.util.Map.of());
             WatchFolderLayout.moveAtomically(f, Path.of(claim.job().getSpoolPath()));
             registry.claimed(claim.job().getId());
             jobIds.add(claim.job().getId());

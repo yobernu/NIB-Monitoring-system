@@ -86,9 +86,13 @@ public class IngestionJobService {
             if (size == 0) {
                 throw ApiException.badRequest("Uploaded file is empty or missing");
             }
-            String checksum = sha256(spool);
+            com.nibbank.monitor.service.watcher.FileInspector.Fingerprint fp;
+            try (InputStream content = Files.newInputStream(spool)) {
+                fp = com.nibbank.monitor.service.watcher.FileInspector.fingerprint(content, registry.candidatePrefixLengths(serverName));
+            }
+            String checksum = fp.sha256();
             IngestionJob job = registry.registerUpload(fileName, serverName, logFormat, checksum, size, spool.toString(),
-                username, maxQueuedUploads);
+                username, maxQueuedUploads, fp.prefixDigests());
             handedOver = true;
             dispatcher.wakeUp();
             securityAudit.info("LOG_UPLOAD_QUEUED user={} job={} server={} file={} bytes={} sha256={}",

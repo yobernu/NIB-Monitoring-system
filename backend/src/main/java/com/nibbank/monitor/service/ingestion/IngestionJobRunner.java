@@ -177,8 +177,33 @@ public class IngestionJobRunner {
         if (status == Status.COMPLETED) {
             job.setPrefixLength(job.getProcessedBytes());
             job.setPrefixSha256(job.getChecksumSha256());
+        } else if (status == Status.FAILED) {
+            fingerprintCommittedPrefix(job);
         }
         return jobs.save(job);
+    }
+
+    /**
+     * A failed job keeps the fingerprint of the content it committed, so a later, longer delivery of the same log
+     * continues exactly after it (append detection) instead of storing that part twice.
+     */
+    private void fingerprintCommittedPrefix(IngestionJob job) {
+        long committed = job.getProcessedBytes();
+        Path source = job.getSpoolPath() == null ? null : Path.of(job.getSpoolPath());
+        if (committed <= 0 || source == null || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        try (InputStream in = FileInspector.openContent(source, WatchFilePolicy.isGzip(job.getFileName()),
+                folders.maxFileBytes(), folders.maxGzipRatio())) {
+            FileInspector.Fingerprint fp = FileInspector.fingerprint(in, java.util.Set.of(committed));
+            String digest = fp.prefixDigests().get(committed);
+            if (digest != null) {
+                job.setPrefixLength(committed);
+                job.setPrefixSha256(digest);
+            }
+        } catch (IOException e) {
+            log.warn("Job {}: the committed prefix could not be fingerprinted: {}", job.getId(), e.getMessage());
+        }
     }
 
     private IngestionJob reject(Long jobId, String reasonCode, String message) {

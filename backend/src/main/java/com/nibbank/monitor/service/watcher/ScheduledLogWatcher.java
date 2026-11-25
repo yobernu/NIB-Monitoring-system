@@ -246,7 +246,7 @@ public class ScheduledLogWatcher {
                 return;
             }
             FileInspector.Inspection inspection = FileInspector.inspect(file, kind == WatchFilePolicy.Kind.GZIP,
-                folders.maxFileBytes(), folders.maxGzipRatio());
+                folders.maxFileBytes(), folders.maxGzipRatio(), registry.candidatePrefixLengths(node));
             if (!inspection.accepted()) {
                 reject(layout, file, attrs, node, format, inspection.rejectCode(), inspection.detail());
                 return;
@@ -260,8 +260,12 @@ public class ScheduledLogWatcher {
     private void claim(WatchFolderLayout layout, Path file, BasicFileAttributes attrs, String name, String node, String format,
                        FileInspector.Inspection inspection, String rel) {
         IngestionJobRegistry.Claim claim = registry.claimWatcherFile(layout, name, node, format, inspection.checksum(),
-            inspection.contentBytes(), rel);
+            inspection.contentBytes(), rel, inspection.prefixDigests());
         IngestionJob job = claim.job();
+        if (job.getExtendsJobId() != null) {
+            log.info("'{}' continues job #{} for {}: the first {} bytes were already ingested", LogSanitizer.clean(rel),
+                job.getExtendsJobId(), node, job.getStartOffset());
+        }
         if (claim.isDuplicate()) {
             Path target = layout.archiveTarget(WatchFolderLayout.DUPLICATES, node, job.getId(), name);
             if (move(file, target, attrs)) {
@@ -362,7 +366,7 @@ public class ScheduledLogWatcher {
             }
             ServerNode n = registered.stream().filter(s -> s.getName().equals(node)).findFirst().orElseThrow();
             FileInspector.Inspection inspection = FileInspector.inspect(file, WatchFilePolicy.isGzip(name), folders.maxFileBytes(),
-                folders.maxGzipRatio());
+                folders.maxGzipRatio(), registry.candidatePrefixLengths(node));
             if (!inspection.accepted()) {
                 reject(layout, file, attrs, node, n.getLogFormat(), inspection.rejectCode(), inspection.detail());
                 continue;

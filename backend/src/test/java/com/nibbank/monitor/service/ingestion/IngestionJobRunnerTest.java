@@ -55,7 +55,7 @@ class IngestionJobRunnerTest extends AbstractIntegrationTest {
         WatchFolderLayout layout = new WatchFolderLayout(root);
         layout.prepare();
         IngestionJobRegistry.Claim claim = registry.claimWatcherFile(layout, "a.log", "nib-superapp-srv01", "PIPE_DELIMITED",
-            "c".repeat(64), 10, "nib-superapp-srv01/a.log");
+            "c".repeat(64), 10, "nib-superapp-srv01/a.log", java.util.Map.of());
         Path spool = Path.of(claim.job().getSpoolPath());
         Files.createDirectories(spool.getParent());
         Files.writeString(spool, "2026-10-01 10:00:00 | INFO | n | S | x\n");

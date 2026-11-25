@@ -257,13 +257,13 @@ class FolderIngestionTest extends AbstractIntegrationTest {
         layout.prepare();
         // 1. claim registered and file moved, but the job never left CLAIMING
         IngestionJobRegistry.Claim moved = registry.claimWatcherFile(layout, "moved.log", "nib-wso2-esb01", "XML_BRACKETED",
-            "a".repeat(64), WSO2.length(), "nib-wso2-esb01/moved.log");
+            "a".repeat(64), WSO2.length(), "nib-wso2-esb01/moved.log", java.util.Map.of());
         Path movedPath = Path.of(moved.job().getSpoolPath());
         Files.createDirectories(movedPath.getParent());
         Files.writeString(movedPath, WSO2);
         // 2. claim registered, crash before the move: the file is still in the drop folder
         IngestionJobRegistry.Claim notMoved = registry.claimWatcherFile(layout, "later.log", "nib-superapp-srv01", "PIPE_DELIMITED",
-            "b".repeat(64), PIPE.length(), "nib-superapp-srv01/later.log");
+            "b".repeat(64), PIPE.length(), "nib-superapp-srv01/later.log", java.util.Map.of());
         // 3. a file in processing/ that no job owns
         write("processing/nib-superapp-srv01/77_orphan.log",
             "2026-10-01 10:00:09.000 | INFO | nib-superapp-srv01 | TransferService | TX-ORPHAN | - | - | 1.00 | found\n");
@@ -285,5 +285,67 @@ class FolderIngestionTest extends AbstractIntegrationTest {
         Path dir = root.resolve("nib-new-node01");
         assertTrue(Files.isDirectory(dir));
         assertEquals("rwxrwx---", PosixFilePermissions.toString(Files.getPosixFilePermissions(dir)));
+    }
+
+    @Test
+    @DisplayName("A grown log delivered again continues after the content already ingested (append detection) — nothing stored twice")
+    void grownFileContinues() throws Exception {
+        ScheduledLogWatcher w = watcher(1);
+        write("nib-wso2-esb01/wso2carbon.log", WSO2);
+        w.scan(layout);
+        IngestionJob first = awaitFinal(only(Status.QUEUED, Status.RUNNING, Status.COMPLETED).getId());
+
+        String third = "[2026-10-01 10:00:02.000] [INFO] [nib-wso2-esb01] [Med] <TransactionId>TX-W-3</TransactionId><Message>routed</Message>\n";
+        write("nib-wso2-esb01/wso2carbon.log.1", WSO2 + third);
+        w.scan(layout);
+
+        IngestionJob grown = jobRepo.findAll().stream().filter(j -> j.getFileName().equals("wso2carbon.log.1")).findFirst().orElseThrow();
+        assertEquals(first.getId(), grown.getExtendsJobId());
+        assertEquals(WSO2.getBytes(StandardCharsets.UTF_8).length, grown.getStartOffset());
+        grown = awaitFinal(grown.getId());
+        assertEquals(Status.COMPLETED, grown.getStatus());
+        assertEquals(1, grown.getIngestedCount(), "only the new entry");
+        assertEquals((WSO2 + third).getBytes(StandardCharsets.UTF_8).length, grown.getProcessedBytes());
+        assertEquals(3, logRepo.count());
+        assertEquals(Set.of("TX-W-1", "TX-W-2", "TX-W-3"), storedTxIds());
+    }
+
+    @Test
+    @DisplayName("An upload of a grown file continues after the watcher's delivery too")
+    void uploadOfGrownFileContinues() throws Exception {
+        write("nib-superapp-srv01/app.log", PIPE);
+        watcher(1).scan(layout);
+        awaitFinal(only(Status.QUEUED, Status.RUNNING, Status.COMPLETED).getId());
+
+        String more = PIPE + "2026-10-01 10:00:02.000 | INFO | nib-superapp-srv01 | TransferService | TX-F-2 | - | - | 20.00 | ok\n";
+        var upload = new org.springframework.mock.web.MockMultipartFile("file", "app.log", "text/plain", more.getBytes(StandardCharsets.UTF_8));
+        com.fasterxml.jackson.databind.JsonNode job = uploadAndWait(upload, "nib-superapp-srv01", "emeliya");
+        assertEquals("COMPLETED", job.get("status").asText());
+        assertEquals(1, job.get("ingestedCount").asInt());
+        assertEquals(Set.of("TX-F-1", "TX-F-2"), storedTxIds());
+        assertEquals(2, logRepo.count());
+    }
+
+    @Test
+    @DisplayName("A failed job's committed prefix is continued by the next, longer delivery")
+    void failedPrefixIsContinued() throws Exception {
+        String line2 = "2026-10-01 10:00:02.000 | INFO | nib-superapp-srv01 | TransferService | TX-F-2 | - | - | 20.00 | ok\n";
+        byte[] prefix = PIPE.getBytes(StandardCharsets.UTF_8);
+        IngestionJob failed = new IngestionJob(IngestionJob.Source.WATCHER, "app.log", "nib-superapp-srv01", "PIPE_DELIMITED", true,
+            "f".repeat(64), prefix.length + 100, null);
+        failed.setStatus(Status.FAILED);
+        failed.setLinesRead(1);
+        failed.setProcessedBytes(prefix.length);
+        failed.setPrefixLength(prefix.length);
+        failed.setPrefixSha256(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(prefix)));
+        failed = jobRepo.save(failed);
+        ingestPipe(PIPE.strip(), true); // what the failed job had committed
+
+        write("nib-superapp-srv01/app.log.2026-10-01", PIPE + line2);
+        watcher(1).scan(layout);
+        IngestionJob next = jobRepo.findAll().stream().filter(j -> j.getFileName().equals("app.log.2026-10-01")).findFirst().orElseThrow();
+        assertEquals(failed.getId(), next.getExtendsJobId());
+        assertEquals(Status.COMPLETED, awaitFinal(next.getId()).getStatus());
+        assertEquals(2, logRepo.count(), "TX-F-1 is not stored a second time");
     }
 }
