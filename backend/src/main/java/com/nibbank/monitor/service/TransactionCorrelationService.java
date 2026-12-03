@@ -192,7 +192,7 @@ public class TransactionCorrelationService {
             }
         }
         if ((e.getLogLevel() == LogLevel.ERROR || e.getLogLevel() == LogLevel.CRITICAL) && hop.getErrorMessage() == null) {
-            hop.setErrorMessage(clip(extractError(e), 1000));
+            hop.setErrorMessage(clip(extractError(e), TransactionHop.ERROR_MESSAGE_LENGTH));
         }
         String code = TraceStatusEvaluator.decisiveCode(hop.getResponseCode(), e.getResponseCode());
         hop.setResponseCode(clip(TraceStatusEvaluator.decisiveCode(code, e.getExecutionStatus()), 20));

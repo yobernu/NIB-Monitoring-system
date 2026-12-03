@@ -12,6 +12,9 @@ import java.time.LocalDateTime;
 })
 public class TransactionHop {
 
+    /** Size of the {@code error_message} column; longer messages are clipped before they are stored. */
+    public static final int ERROR_MESSAGE_LENGTH = 500;
+
     @Id
     @GeneratedValue(strategy = GenerationType.TABLE, generator = "transaction_hops_ids")
     @TableGenerator(name = "transaction_hops_ids", table = IdBlocks.TABLE, pkColumnName = IdBlocks.NAME_COLUMN,
@@ -47,7 +50,7 @@ public class TransactionHop {
     @Column(name = "log_entry_id")
     private Long logEntryId;
 
-    @Column(name = "error_message", length = 500)
+    @Column(name = "error_message", length = ERROR_MESSAGE_LENGTH)
     private String errorMessage;
 
     @Column(name = "response_code", length = 20)
