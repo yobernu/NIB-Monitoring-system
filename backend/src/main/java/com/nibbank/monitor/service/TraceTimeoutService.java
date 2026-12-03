@@ -1,8 +1,10 @@
 package com.nibbank.monitor.service;
 
 import com.nibbank.monitor.entity.AlertSeverity;
+import com.nibbank.monitor.entity.ServerNode;
 import com.nibbank.monitor.entity.TransactionHop;
 import com.nibbank.monitor.entity.TransactionTrace;
+import com.nibbank.monitor.repository.ServerNodeRepository;
 import com.nibbank.monitor.repository.TransactionTraceRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,15 +19,23 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 
 /**
  * A transaction that stays IN_PROGRESS — no final code and no terminal hop — while nothing new has arrived for it
  * for {@code nib.transactions.timeout-minutes} (by arrival time, so back-filled files get the same grace period)
- * becomes TIMED_OUT, with one de-duplicated alert per node where such transactions were last seen. The status is reversible: when more hops of
- * the transaction arrive later, correlation re-evaluates it.
+ * becomes TIMED_OUT. The status is reversible: when more hops of the transaction arrive later, correlation re-evaluates it.
+ * <p>
+ * Only a transaction that stalled while <i>live</i> raises an alert (one de-duplicated HIGH alert per node where such
+ * transactions were last seen). Live uses the same rule as log alerts ({@code IngestionChunkWriter#isLive}): its last
+ * entry was no older than {@code nib.alerts.live-window-minutes} plus the node's expected delivery interval when it
+ * arrived; a window of 0 treats every transaction as live. Transactions from back-filled (historical) files are marked
+ * TIMED_OUT for review without an alert — their file already raised one {@code BACKFILL} summary.
  */
 @Service
 public class TraceTimeoutService {
@@ -35,17 +45,22 @@ public class TraceTimeoutService {
     static final String RULE_KEY = "TIMEOUT";
 
     private final TransactionTraceRepository traces;
+    private final ServerNodeRepository nodes;
     private final RuleAlertPublisher alerts;
     private final Clock clock;
     private final int timeoutMinutes;
+    private final int liveWindowMinutes;
     private TransactionTemplate tx;
 
-    public TraceTimeoutService(TransactionTraceRepository traces, RuleAlertPublisher alerts, Clock clock,
-                               @Value("${nib.transactions.timeout-minutes:15}") int timeoutMinutes) {
+    public TraceTimeoutService(TransactionTraceRepository traces, ServerNodeRepository nodes, RuleAlertPublisher alerts, Clock clock,
+                               @Value("${nib.transactions.timeout-minutes:15}") int timeoutMinutes,
+                               @Value("${nib.alerts.live-window-minutes:15}") int liveWindowMinutes) {
         this.traces = traces;
+        this.nodes = nodes;
         this.alerts = alerts;
         this.clock = clock;
         this.timeoutMinutes = timeoutMinutes;
+        this.liveWindowMinutes = Math.max(0, liveWindowMinutes);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -86,17 +101,29 @@ public class TraceTimeoutService {
         return marked;
     }
 
-    /** One de-duplicated alert per node where the timed-out transactions were last seen. */
+    /** One de-duplicated alert per node where live timed-out transactions were last seen; back-filled ones are only counted. */
     private void raiseAlerts(List<String> ids) {
+        Map<String, Integer> intervals = liveWindowMinutes == 0 ? Map.of() : expectedIntervals();
         Map<String, List<String>> byNode = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        int backfilled = 0;
         for (TransactionTrace t : traces.findAllWithHopsByTransactionIdIn(ids)) {
             if (!TraceStatusEvaluator.TIMED_OUT.equals(t.getStatus())) {
                 continue;
             }
-            t.getHops().stream()
-                .max(Comparator.comparing((TransactionHop h) -> h.getResponseTimestamp() != null ? h.getResponseTimestamp() : h.getRequestTimestamp(),
-                    Comparator.nullsFirst(Comparator.naturalOrder())))
-                .ifPresent(last -> byNode.computeIfAbsent(last.getServerName(), k -> new ArrayList<>()).add(t.getTransactionId()));
+            Optional<TransactionHop> last = t.getHops().stream()
+                .max(Comparator.comparing(TraceTimeoutService::lastSeen, Comparator.nullsFirst(Comparator.naturalOrder())));
+            if (last.isEmpty()) {
+                continue;
+            }
+            if (!stalledLive(t, last.get(), intervals)) {
+                backfilled++;
+                continue;
+            }
+            byNode.computeIfAbsent(last.get().getServerName(), k -> new ArrayList<>()).add(t.getTransactionId());
+        }
+        if (backfilled > 0) {
+            log.info("{} back-filled transaction(s) marked TIMED_OUT without an alert (their last entry was older than the live window when it arrived)",
+                backfilled);
         }
         byNode.forEach((node, stalled) -> alerts.raise(RULE_KEY + ":" + node, AlertSeverity.HIGH, node, null,
             stalled.size() == 1 ? stalled.get(0) : null,
@@ -105,5 +132,37 @@ public class TraceTimeoutService {
                 + timeoutMinutes + " minutes after their last log entry arrived, e.g. "
                 + String.join(", ", stalled.subList(0, Math.min(10, stalled.size())))
                 + ". Filter Transactions by status 'Timed out' to review them."));
+    }
+
+    /**
+     * Whether the transaction was live when it stalled: its last entry (log time) was no older than the live window plus
+     * the node's expected delivery interval at the time it arrived. When either time is unknown it counts as live, so an
+     * alert is never suppressed for lack of data.
+     */
+    boolean stalledLive(TransactionTrace trace, TransactionHop last, Map<String, Integer> intervals) {
+        if (liveWindowMinutes == 0) {
+            return true;
+        }
+        LocalDateTime seen = lastSeen(last);
+        LocalDateTime arrived = trace.getUpdatedAt() != null ? trace.getUpdatedAt() : trace.getCreatedAt();
+        if (seen == null || arrived == null) {
+            return true;
+        }
+        Integer interval = last.getServerName() == null ? null : intervals.get(last.getServerName().toLowerCase(Locale.ROOT));
+        return !seen.isBefore(arrived.minusMinutes(liveWindowMinutes + (interval == null ? 0L : interval)));
+    }
+
+    private Map<String, Integer> expectedIntervals() {
+        Map<String, Integer> byName = new HashMap<>();
+        for (ServerNode n : nodes.findAll()) {
+            if (n.getName() != null && n.getExpectedIntervalMinutes() != null) {
+                byName.put(n.getName().toLowerCase(Locale.ROOT), n.getExpectedIntervalMinutes());
+            }
+        }
+        return byName;
+    }
+
+    private static LocalDateTime lastSeen(TransactionHop h) {
+        return h.getResponseTimestamp() != null ? h.getResponseTimestamp() : h.getRequestTimestamp();
     }
 }
