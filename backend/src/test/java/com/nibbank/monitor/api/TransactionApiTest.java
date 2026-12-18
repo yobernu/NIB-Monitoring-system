@@ -96,22 +96,25 @@ class TransactionApiTest extends AbstractIntegrationTest {
     }
 
     @Test
+    @DisplayName("Reference search matches any part of the transaction ID, as the Logs page does")
     void searchByTransactionId() throws Exception {
         assertEquals(List.of("TX-OK-1"), ids(list("?search=tx-ok")));
         assertEquals(0, list("?search=does-not-exist").get("totalItems").asInt());
         assertEquals(List.of("TX-FAIL-2", "TX-OK-1"), ids(list("?search=TX-")).stream().sorted().toList(), "prefix");
-        assertTrue(ids(list("?search=OK-1")).isEmpty(), "prefix, not substring");
+        assertEquals(List.of("TX-OK-1"), ids(list("?search=OK-1")), "suffix");
+        assertEquals(List.of("TX-OK-1"), ids(list("?search=X-OK")), "middle");
     }
 
     @Test
-    @DisplayName("Customer search: complete account or phone only (any phone spelling); no partial numbers or names")
-    void customerSearchIsExactOnly() throws Exception {
+    @DisplayName("Customer search: full, partial or suffix account or phone (any phone spelling); never names")
+    void customerSearchMatchesPartialNumbers() throws Exception {
         assertEquals(List.of("TX-OK-1"), ids(list("?search=700012345678")));
         assertEquals(List.of("TX-FAIL-2"), ids(list("?search=0933445566")));
         assertEquals(List.of("TX-FAIL-2"), ids(body(mvc.perform(get("/api/transactions").param("search", "+251 933 445 566")
             .with(as("taye"))).andExpect(status().isOk()).andReturn())));
-        assertTrue(ids(list("?search=70001234")).isEmpty(), "partial account numbers must not be searchable");
-        assertTrue(ids(list("?search=5678")).isEmpty());
+        assertEquals(List.of("TX-OK-1"), ids(list("?search=70001234")), "account prefix");
+        assertEquals(List.of("TX-OK-1"), ids(list("?search=5678")), "account suffix");
+        assertEquals(List.of("TX-FAIL-2"), ids(list("?search=5566")), "phone suffix");
         assertTrue(ids(list("?search=Customer")).isEmpty(), "remarks/names are not searchable");
     }
 

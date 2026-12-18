@@ -17,6 +17,11 @@ import org.hibernate.type.StandardBasicTypes;
  */
 public class FullTextFunctionContributor implements FunctionContributor {
 
+    // Nothing calls fts_match at the moment: the Logs search matches substrings with LIKE so that a term can be
+    // found in the middle or at the end of a word, which MATCH ... AGAINST cannot do. The registration and the
+    // ft_logs_message_service index are kept because they are the way back if substring scans prove too slow on a
+    // full-size logs table (see docs/OPERATIONS.md §9).
+
     public static final String FUNCTION = "fts_match";
 
     @Override

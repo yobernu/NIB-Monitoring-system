@@ -49,11 +49,12 @@ class LogSearchTest {
     }
 
     @Test
-    @DisplayName("AUTO: a single token with a digit is an identifier (transaction prefix / exact customer id)")
+    @DisplayName("AUTO: a single token with a digit or formatted phone/account is an identifier")
     void autoIdentifier() {
         assertEquals(Mode.IDENTIFIER, LogSearch.plan("TX-A-100", Scope.AUTO).mode());
         assertEquals(Mode.IDENTIFIER, LogSearch.plan("700012345678", Scope.AUTO).mode());
-        assertEquals(Mode.FULL_TEXT, LogSearch.plan("TX 100 failed", Scope.AUTO).mode(), "whitespace means text");
+        assertEquals(Mode.IDENTIFIER, LogSearch.plan("+251 922 334 455", Scope.AUTO).mode());
+        assertEquals(Mode.FULL_TEXT, LogSearch.plan("TX 100 failed", Scope.AUTO).mode(), "whitespace with words means text");
         assertEquals(Mode.FULL_TEXT, LogSearch.plan("healthcheck", Scope.AUTO).mode(), "no digit means text");
     }
 
@@ -65,11 +66,13 @@ class LogSearchTest {
     }
 
     @Test
-    @DisplayName("Ethiopian mobile numbers match in local and international spelling")
+    @DisplayName("Ethiopian mobile numbers match in local, international and partial prefix spellings")
     void phoneVariants() {
         List<String> v = LogSearch.customerVariants("0911 22-33-44");
         assertTrue(v.containsAll(List.of("0911223344", "+251911223344", "251911223344")), v.toString());
         assertTrue(LogSearch.customerVariants("+251711223344").contains("0711223344"));
+        assertTrue(LogSearch.customerVariants("091122").contains("+25191122"));
+        assertTrue(LogSearch.customerVariants("+251911").contains("0911"));
         assertEquals(List.of("700012345678"), LogSearch.customerVariants("700012345678"));
     }
 
@@ -89,5 +92,22 @@ class LogSearchTest {
         assertEquals(Scope.CUSTOMER, Scope.parse("customer"));
         ApiException e = assertThrows(ApiException.class, () -> Scope.parse("EVERYTHING"));
         assertEquals(400, e.getStatus().value());
+    }
+
+    @Test
+    @DisplayName("A digit fragment is a customer look-up whatever the scope, because messages carry account numbers")
+    void digitFragmentsAreAudited() {
+        assertTrue(LogSearch.plan("3555", Scope.TEXT).touchesCustomerData(), "an account tail typed into Message text");
+        assertTrue(LogSearch.plan("700012345678", Scope.CUSTOMER).touchesCustomerData());
+        assertTrue(LogSearch.plan("0911223344", Scope.AUTO).touchesCustomerData());
+        assertFalse(LogSearch.plan("transfer failed", Scope.TEXT).touchesCustomerData(), "words are not a look-up");
+        assertFalse(LogSearch.plan("TX-A-100", Scope.AUTO).touchesCustomerData(), "three digits cannot single out an account");
+    }
+
+    @Test
+    @DisplayName("Both text modes require every word, however short the words are")
+    void shortAndLongWordsBehaveTheSame() {
+        assertEquals(Mode.SUBSTRING, LogSearch.plan("ab cd", Scope.TEXT).mode(), "no word long enough to index");
+        assertEquals(Mode.FULL_TEXT, LogSearch.plan("abc def", Scope.TEXT).mode());
     }
 }
