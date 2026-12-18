@@ -8,8 +8,10 @@ import com.nibbank.monitor.repository.LogEntryRepository;
 import com.nibbank.monitor.repository.ServerNodeRepository;
 import com.nibbank.monitor.service.ResponseCodeDictionary;
 import com.nibbank.monitor.service.RuleAlertPublisher;
+import com.nibbank.monitor.service.SettingsService;
 import com.nibbank.monitor.service.TransactionCorrelationService;
-import org.springframework.beans.factory.annotation.Value;
+import com.nibbank.monitor.settings.SettingKeys;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.IntSupplier;
 
 /**
  * Writes one chunk of prepared entries in a single transaction:
@@ -36,6 +39,12 @@ import java.util.TreeMap;
  * An entry is <i>live</i> when its time stamp is no older than {@code nib.alerts.live-window-minutes} plus the
  * node's expected delivery interval before it arrived; a window of 0 treats every entry as live. A failure is an ERROR / CRITICAL entry whose own response
  * code does not say success (the SuperApp channel logs successful payments at ERROR).
+ * <p>
+ * That same judgement is what the entry is <b>stored</b> as: {@code is_online} is true for a live entry and false
+ * for one that was already old when its file arrived, which is what the Logs page's Online / History modes mean
+ * (FR-3.3). So an archive back-filled months later is history, the tail of today's file is live, and the two can
+ * sit in the same delivery. {@code isOnline = false} from the caller — a file delivered into a node's
+ * {@code history} folder, or development sample data — overrides it: nothing in such a file is live.
  */
 @Component
 public class IngestionChunkWriter {
@@ -46,22 +55,47 @@ public class IngestionChunkWriter {
     private final ServerNodeRepository serverNodeRepository;
     private final IngestionJobRepository jobRepository;
     private final Clock clock;
-    private final int liveWindowMinutes;
+    /** Read per chunk, so a change on the settings page applies to the next batch. */
+    private final IntSupplier liveWindowMinutes;
 
+    @Autowired
     public IngestionChunkWriter(LogEntryRepository logEntryRepository,
                                 TransactionCorrelationService correlationService,
                                 RuleAlertPublisher alerts,
                                 ServerNodeRepository serverNodeRepository,
                                 IngestionJobRepository jobRepository,
                                 Clock clock,
-                                @Value("${nib.alerts.live-window-minutes:15}") int liveWindowMinutes) {
+                                SettingsService settings) {
+        this(logEntryRepository, correlationService, alerts, serverNodeRepository, jobRepository, clock,
+            () -> settings.integer(SettingKeys.ALERTS_LIVE_WINDOW_MINUTES));
+    }
+
+    /** Fixed live window (tests). */
+    public IngestionChunkWriter(LogEntryRepository logEntryRepository,
+                                TransactionCorrelationService correlationService,
+                                RuleAlertPublisher alerts,
+                                ServerNodeRepository serverNodeRepository,
+                                IngestionJobRepository jobRepository,
+                                Clock clock,
+                                int liveWindowMinutes) {
+        this(logEntryRepository, correlationService, alerts, serverNodeRepository, jobRepository, clock,
+            () -> liveWindowMinutes);
+    }
+
+    private IngestionChunkWriter(LogEntryRepository logEntryRepository,
+                                 TransactionCorrelationService correlationService,
+                                 RuleAlertPublisher alerts,
+                                 ServerNodeRepository serverNodeRepository,
+                                 IngestionJobRepository jobRepository,
+                                 Clock clock,
+                                 IntSupplier liveWindowMinutes) {
         this.logEntryRepository = logEntryRepository;
         this.correlationService = correlationService;
         this.alerts = alerts;
         this.serverNodeRepository = serverNodeRepository;
         this.jobRepository = jobRepository;
         this.clock = clock;
-        this.liveWindowMinutes = Math.max(0, liveWindowMinutes);
+        this.liveWindowMinutes = liveWindowMinutes;
     }
 
     @Transactional
@@ -70,7 +104,9 @@ public class IngestionChunkWriter {
         long historicalErrors = 0;
         if (!lines.isEmpty()) {
             for (PreparedLine line : lines) {
-                entries.add(line.toEntity(isOnline));
+                LogEntry e = line.toEntity(true);
+                e.setIsOnline(isOnline && isLive(e, line));
+                entries.add(e);
             }
             logEntryRepository.saveAll(entries);
             correlationService.correlateAll(entries);
@@ -79,7 +115,8 @@ public class IngestionChunkWriter {
             for (int i = 0; i < entries.size(); i++) {
                 LogEntry e = entries.get(i);
                 boolean errorLevel = e.getLogLevel() == LogLevel.ERROR || e.getLogLevel() == LogLevel.CRITICAL;
-                boolean live = isLive(e, lines.get(i));
+                // The same judgement the row was stored with: a historical entry neither alerts nor degrades a node
+                boolean live = Boolean.TRUE.equals(e.getIsOnline());
                 long[] c = perServer.computeIfAbsent(e.getServerName(), k -> new long[3]);
                 c[0]++;
                 if (errorLevel) {
@@ -109,12 +146,13 @@ public class IngestionChunkWriter {
     }
 
     boolean isLive(LogEntry e, PreparedLine line) {
-        if (liveWindowMinutes == 0) {
+        int window = Math.max(0, liveWindowMinutes.getAsInt());
+        if (window == 0) {
             return true;
         }
         Integer interval = line.node().expectedIntervalMinutes();
         LocalDateTime arrived = line.receivedAt() != null ? line.receivedAt() : LocalDateTime.now(clock);
-        LocalDateTime cutoff = arrived.minusMinutes(liveWindowMinutes + (interval == null ? 0L : interval));
+        LocalDateTime cutoff = arrived.minusMinutes(window + (interval == null ? 0L : interval));
         return !e.getTimestamp().isBefore(cutoff);
     }
 

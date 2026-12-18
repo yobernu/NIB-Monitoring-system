@@ -17,6 +17,7 @@ import java.util.Set;
  * <pre>
  * root/                       files delivered flat (routed by node file-name patterns)
  * root/&lt;node&gt;/...            files delivered per node (up to the configured depth)
+ * root/&lt;node&gt;/history/...    the same, stored as history: an archive, not live telemetry
  * root/processing/&lt;node&gt;/    claimed files being ingested           &lt;jobId&gt;_&lt;name&gt;
  * root/processed|failed|rejected|duplicates/&lt;node | _unrouted&gt;/   archived files   &lt;jobId&gt;_&lt;name&gt;
  * </pre>
@@ -32,6 +33,11 @@ public final class WatchFolderLayout {
     public static final String DUPLICATES = "duplicates";
     /** Archive folder of files that could not be attributed to a node. */
     public static final String UNROUTED = "_unrouted";
+    /**
+     * A sub-folder of a node's drop folder whose files are stored as history whatever their time stamps say:
+     * the operator's own statement that this is an archive, not telemetry arriving as it happens.
+     */
+    public static final String HISTORY = "history";
 
     private static final Set<String> RESERVED = Set.of(PROCESSING, PROCESSED, FAILED, REJECTED, DUPLICATES);
     private static final Set<PosixFilePermission> PRIVATE = PosixFilePermissions.fromString("rwx------");
@@ -48,6 +54,23 @@ public final class WatchFolderLayout {
 
     public static boolean isReserved(String topLevelName) {
         return RESERVED.contains(topLevelName.toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * Whether a delivery is a declared archive: a {@code history} folder anywhere below the node's own folder
+     * ({@code nib-t24-core01/history/2026-09.log}, {@code nib-t24-core01/history/september/week-1.log}).
+     * The first segment names the node, so a node called "history" is not mistaken for one.
+     *
+     * @param relative the file's path relative to the watch folder, as {@link #relative(Path)} gives it
+     */
+    public static boolean isHistoryDelivery(String relative) {
+        String[] segments = relative == null ? new String[0] : relative.split("/");
+        for (int i = 1; i < segments.length - 1; i++) {
+            if (HISTORY.equalsIgnoreCase(segments[i])) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Creates the application's own folders (private to the service account where POSIX permissions exist). */

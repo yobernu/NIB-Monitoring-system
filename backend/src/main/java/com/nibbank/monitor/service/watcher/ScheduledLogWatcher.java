@@ -7,12 +7,15 @@ import com.nibbank.monitor.entity.ServerNode;
 import com.nibbank.monitor.repository.IngestionJobRepository;
 import com.nibbank.monitor.repository.ServerNodeRepository;
 import com.nibbank.monitor.service.RuleAlertPublisher;
+import com.nibbank.monitor.service.SettingsService;
+import com.nibbank.monitor.settings.SettingKeys;
 import com.nibbank.monitor.service.ingestion.IngestionDispatcher;
 import com.nibbank.monitor.service.ingestion.IngestionJobRegistry;
 import com.nibbank.monitor.service.ingestion.IngestionJobRunner;
 import com.nibbank.monitor.util.LogSanitizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -39,6 +42,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import java.util.function.IntSupplier;
 
 /**
  * FR-1.1 folder watcher — the production data path ("files dropped into folders").
@@ -73,7 +77,7 @@ public class ScheduledLogWatcher {
     private final IngestionDispatcher dispatcher;
     private final RuleAlertPublisher alerts;
     private final Clock clock;
-    private final int maxDepth;
+    private final IntSupplier maxDepth;
     private final String nodeFolderPermissions;
     private final FileStabilityTracker tracker;
     /** Files whose rejection or claim could not be moved: skipped until they change (avoids a job per scan). */
@@ -83,13 +87,30 @@ public class ScheduledLogWatcher {
     private volatile Instant lastScanAt;
     private volatile String lastScanProblem;
 
+    @Autowired
+    public ScheduledLogWatcher(WatchFolders folders, ServerNodeRepository nodes, IngestionJobRepository jobs,
+                               IngestionJobRegistry registry, IngestionJobRunner runner, IngestionDispatcher dispatcher,
+                               RuleAlertPublisher alerts, Clock clock, SettingsService settings,
+                               @Value("${nib.log.watcher.node-folder-permissions:rwxrwx---}") String nodeFolderPermissions) {
+        this(folders, nodes, jobs, registry, runner, dispatcher, alerts, clock,
+            new FileStabilityTracker(() -> settings.integer(SettingKeys.WATCHER_STABLE_SCANS),
+                () -> settings.number(SettingKeys.WATCHER_MIN_STABLE_MS)),
+            () -> settings.integer(SettingKeys.WATCHER_MAX_DEPTH), nodeFolderPermissions);
+    }
+
+    /** Fixed stability rules (tests). */
     public ScheduledLogWatcher(WatchFolders folders, ServerNodeRepository nodes, IngestionJobRepository jobs,
                                IngestionJobRegistry registry, IngestionJobRunner runner, IngestionDispatcher dispatcher,
                                RuleAlertPublisher alerts, Clock clock,
-                               @Value("${nib.log.watcher.stable-scans:2}") int stableScans,
-                               @Value("${nib.log.watcher.min-stable-ms:${nib.log.watcher.min-file-age-ms:5000}}") long minStableMs,
-                               @Value("${nib.log.watcher.max-depth:4}") int maxDepth,
-                               @Value("${nib.log.watcher.node-folder-permissions:rwxrwx---}") String nodeFolderPermissions) {
+                               int stableScans, long minStableMs, int maxDepth, String nodeFolderPermissions) {
+        this(folders, nodes, jobs, registry, runner, dispatcher, alerts, clock,
+            new FileStabilityTracker(stableScans, minStableMs), () -> maxDepth, nodeFolderPermissions);
+    }
+
+    private ScheduledLogWatcher(WatchFolders folders, ServerNodeRepository nodes, IngestionJobRepository jobs,
+                                IngestionJobRegistry registry, IngestionJobRunner runner, IngestionDispatcher dispatcher,
+                                RuleAlertPublisher alerts, Clock clock, FileStabilityTracker tracker,
+                                IntSupplier maxDepth, String nodeFolderPermissions) {
         this.folders = folders;
         this.nodes = nodes;
         this.jobs = jobs;
@@ -98,9 +119,14 @@ public class ScheduledLogWatcher {
         this.dispatcher = dispatcher;
         this.alerts = alerts;
         this.clock = clock;
-        this.maxDepth = Math.max(0, maxDepth);
+        this.maxDepth = maxDepth;
         this.nodeFolderPermissions = nodeFolderPermissions;
-        this.tracker = new FileStabilityTracker(stableScans, minStableMs);
+        this.tracker = tracker;
+    }
+
+    /** Folder levels searched below a node folder right now (settings page). */
+    private int maxDepth() {
+        return Math.max(0, maxDepth.getAsInt());
     }
 
     // ------------------------------------------------------------------ lifecycle
@@ -131,8 +157,13 @@ public class ScheduledLogWatcher {
         }
     }
 
+    /** The node's drop folder and, inside it, the history folder for archives (both left alone if they exist). */
     private void createNodeFolder(WatchFolderLayout layout, String node) {
-        Path dir = layout.root().resolve(node);
+        createDeliveryFolder(layout.root().resolve(node), node);
+        createDeliveryFolder(layout.root().resolve(node).resolve(WatchFolderLayout.HISTORY), node);
+    }
+
+    private void createDeliveryFolder(Path dir, String node) {
         if (Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
             return;
         }
@@ -199,7 +230,7 @@ public class ScheduledLogWatcher {
     private Map<Path, BasicFileAttributes> list(WatchFolderLayout layout) throws IOException {
         Path root = layout.root();
         Map<Path, BasicFileAttributes> found = new HashMap<>();
-        Files.walkFileTree(root, EnumSet.noneOf(java.nio.file.FileVisitOption.class), maxDepth + 2, new SimpleFileVisitor<>() {
+        Files.walkFileTree(root, EnumSet.noneOf(java.nio.file.FileVisitOption.class), maxDepth() + 2, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
                 if (dir.equals(root)) {
@@ -266,8 +297,11 @@ public class ScheduledLogWatcher {
 
     private void claim(WatchFolderLayout layout, Path file, BasicFileAttributes attrs, String name, String node, String format,
                        FileInspector.Inspection inspection, String rel) {
+        // A file delivered into the node's history folder is an archive by the operator's own statement, so it is
+        // stored as history whatever its time stamps say. Everything else is classified entry by entry on arrival.
+        boolean online = !WatchFolderLayout.isHistoryDelivery(rel);
         IngestionJobRegistry.Claim claim = registry.claimWatcherFile(layout, name, node, format, inspection.checksum(),
-            inspection.contentBytes(), rel, inspection.prefixDigests());
+            inspection.contentBytes(), rel, inspection.prefixDigests(), null, online);
         IngestionJob job = claim.job();
         if (job.getExtendsJobId() != null) {
             log.info("'{}' continues job #{} for {}: the first {} bytes were already ingested", LogSanitizer.clean(rel),

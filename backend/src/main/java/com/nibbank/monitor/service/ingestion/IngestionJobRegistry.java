@@ -105,12 +105,24 @@ public class IngestionJobRegistry {
     public Claim claimWatcherFile(WatchFolderLayout layout, String fileName, String node, String format, String checksum,
                                   long contentBytes, String sourceRelative, java.util.Map<Long, String> prefixDigests,
                                   Long retryOf) {
+        return claimWatcherFile(layout, fileName, node, format, checksum, contentBytes, sourceRelative, prefixDigests,
+            retryOf, true);
+    }
+
+    /**
+     * As above; {@code online} is false for a file delivered into a node's {@code history} folder, which stores
+     * every entry of the file as history instead of letting its age decide.
+     */
+    @Transactional
+    public Claim claimWatcherFile(WatchFolderLayout layout, String fileName, String node, String format, String checksum,
+                                  long contentBytes, String sourceRelative, java.util.Map<Long, String> prefixDigests,
+                                  Long retryOf, boolean online) {
         nodes.lockByName(node);
         if (retryOf == null) {
             nodes.markFileReceived(node, LocalDateTime.now(clock));
         }
         List<IngestionJob> existing = jobs.findByChecksumSha256AndServerNameAndStatusInOrderByIdDesc(checksum, node, BLOCKS_DUPLICATE);
-        IngestionJob job = new IngestionJob(Source.WATCHER, fileName, node, format, true, checksum, contentBytes, null);
+        IngestionJob job = new IngestionJob(Source.WATCHER, fileName, node, format, online, checksum, contentBytes, null);
         job.setSourcePath(sourceRelative);
         job.setRetryOfJobId(retryOf);
         if (!existing.isEmpty()) {
