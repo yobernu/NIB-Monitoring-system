@@ -51,7 +51,7 @@ Drop the scratch schemas afterwards.
 | 3 | Time synchronised (NTP) on the application server, the database and all monitored nodes (latency is computed from log timestamps) | [ ] |
 | 4 | Firewall: inbound 443 to the application server from operator networks; 3306 from the application server to MySQL; port 8080 not reachable from the network (the application listens on 127.0.0.1) | [ ] |
 | 5 | Log delivery per [OPERATIONS.md §5.1](OPERATIONS.md#51-delivery-contract-agree-it-with-each-nodes-owner): each node's delivery account writes only into `/var/lib/nib-monitor/watch/incoming/<node-name>/` (SFTP/rsync/share), closed files or `*.part` + rename; folder group = the delivery account's group (folders are created by the service with `rwxrwx---`) | [ ] |
-| 5a | Disk for archives: daily delivery volume × `NIB_RETENTION_ARCHIVE_DAYS` plus 2 GiB headroom (`NIB_INGESTION_MIN_FREE_BYTES`) | [ ] |
+| 5a | Disk for archives: daily delivery volume × the archive age (Settings → Data retention) plus 2 GiB headroom (the low-disk floor, Settings → Ingestion) | [ ] |
 | 6 | SMTP relay reachable on 587 with STARTTLS (only if e-mail alerts are enabled) | [ ] |
 
 ### 1.4 DNS and TLS (T-3 days)
@@ -102,8 +102,7 @@ sudo ./deploy/install.sh /path/to/nib-monitor-1.0.0.jar
 | `NIB_LOG_DIR` | `/var/log/nib-monitor` |
 | `NIB_INGESTION_SPOOL_DIR` | `/var/lib/nib-monitor/spool` |
 | `NIB_LOG_WATCHER_DIRS` | `/var/lib/nib-monitor/watch/incoming` |
-| `NIB_ALERT_EMAIL_*`, `NIB_SMTP_*` | only if e-mail alerts are used |
-| `NIB_RETENTION_*` | as decided in 1.1 #4 (default disabled) |
+| `NIB_SMTP_HOST` / `_PORT` / `_USERNAME` / `_PASSWORD` | only if e-mail alerts are used (whether to send, and to whom, is set under Settings → Alert e-mail after go-live) |
 | `NIB_SIMULATION_ENABLED` | `false` |
 | `NIB_CORS_ALLOWED_ORIGINS` | empty |
 
@@ -201,7 +200,7 @@ Decision maker for rollback: the change manager, with the application owner.
 | :--- | :--- |
 | Day 1, hourly | `/actuator/health` UP; *Ingestion* page: every node delivering, no FAILED or REJECTED jobs (or explained), no silent nodes; no `ERROR` in `nib-monitor.log` |
 | Day 1–3 | Set each node's *expected delivery interval* from the observed cadence; review *skipped* and *dated in the future* counters per node |
-| Day 1–7, daily | Backup file created and size plausible; alert volumes reasonable (tune `NIB_ALERT_*` if noisy); disk usage of `/var/lib` and `/var/log` |
+| Day 1–7, daily | Backup file created and size plausible; alert volumes reasonable (tune the thresholds under Settings → Alert rules if noisy — no restart); disk usage of `/var/lib` and `/var/log` |
 | Week 1 | Review `security-audit.log`: logins, lockouts, unmask events, exports |
 | Week 2 | Restore test from a production backup into a scratch schema |
 | Monthly | Access review of all accounts and roles; review of the PII audit log by compliance |
