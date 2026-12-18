@@ -122,6 +122,21 @@ describe('toLogParams', () => {
     expect(toLogParams({ ...DEFAULT_LOG_FILTERS, search: '', searchIn: 'TEXT' }, 0)).not.toHaveProperty('searchIn');
     expect(toLogParams({ ...DEFAULT_LOG_FILTERS, search: 'x', searchIn: 'BOGUS' }, 0)).not.toHaveProperty('searchIn');
   });
+
+  it('sends each end of the date range only once it is set', () => {
+    expect(toLogParams({ ...DEFAULT_LOG_FILTERS, from: '2026-09-25', to: '2026-09-27' }, 0))
+      .toEqual({ page: 0, size: 20, from: '2026-09-25', to: '2026-09-27' });
+    expect(toLogParams({ ...DEFAULT_LOG_FILTERS, from: '2026-09-25' }, 0))
+      .toEqual({ page: 0, size: 20, from: '2026-09-25' });
+    expect(toLogParams({ ...DEFAULT_LOG_FILTERS, from: '', to: '  ' }, 0)).toEqual({ page: 0, size: 20 });
+  });
+
+  it('leaves a leftover range out of a live query, which has no date boxes', () => {
+    expect(toLogParams({ ...DEFAULT_LOG_FILTERS, mode: 'ONLINE', from: '2026-09-25', to: '2026-09-27' }, 0))
+      .toEqual({ page: 0, size: 20, isOnline: true });
+    expect(toLogParams({ ...DEFAULT_LOG_FILTERS, mode: 'HISTORY', from: '2026-09-25' }, 0))
+      .toEqual({ page: 0, size: 20, isOnline: false, from: '2026-09-25' });
+  });
 });
 
 describe('reuseUnchanged', () => {

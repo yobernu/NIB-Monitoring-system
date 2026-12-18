@@ -1,0 +1,3 @@
+[2026-10-01 10:03:00.000] [INFO] [nib-ethswitch-gw01] [NetworkHeartbeat] EthSwitch ISO8583 Echo test handshake accepted
+[2026-10-01 10:15:30.400] [INFO] [nib-ethswitch-gw01] [IpsProtocolHandler] <TransactionId>TX-NIB-10001</TransactionId><SenderAccount>700012345678</SenderAccount><Amount>2500.00</Amount><ResponseCode>00</ResponseCode><Message>EthSwitch IPS interbank transaction authorized by beneficiary bank</Message>
+[2026-10-01 10:18:24.900] [CRITICAL] [nib-ethswitch-gw01] [IpsProtocolHandler] <TransactionId>TX-NIB-10004</TransactionId><ResponseCode>96</ResponseCode><Message>National Switch link dropped during in-flight transaction</Message><Exception>org.apache.axis2.AxisFault: The system cannot infer the transport information from the URL</Exception>

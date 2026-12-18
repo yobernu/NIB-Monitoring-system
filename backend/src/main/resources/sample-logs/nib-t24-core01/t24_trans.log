@@ -1,0 +1,4 @@
+2026-10-01 10:02:00.000 [INFO] nib-t24-core01 HikariCP: Database connection pool healthy: 48 active, 12 idle
+2026-10-01 10:15:30.550 [INFO] nib-t24-core01 T24PostingService: TX-NIB-10001 Account 700012345678 debited 2500.00 ETB ledger updated successfully
+2026-10-01 10:16:10.350 [INFO] nib-t24-core01 T24AirtimeService: TX-NIB-10002 Account 700045678901 debited 100.00 ETB for Airtime topup
+2026-10-01 10:17:00.450 [ERROR] nib-t24-core01 T24PostingService: TX-NIB-10003 Account 700055443322 debit 50000.00 ETB rejected: Insufficient available balance (Available: 1240.50 ETB)
