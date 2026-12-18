@@ -8,7 +8,8 @@ import com.nibbank.monitor.repository.ServerNodeRepository;
 import com.nibbank.monitor.repository.TransactionTraceRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
+import com.nibbank.monitor.settings.SettingKeys;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -25,15 +26,16 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.function.IntSupplier;
 
 /**
  * A transaction that stays IN_PROGRESS — no final code and no terminal hop — while nothing new has arrived for it
- * for {@code nib.transactions.timeout-minutes} (by arrival time, so back-filled files get the same grace period)
+ * for the configured transaction time-out (by arrival time, so back-filled files get the same grace period)
  * becomes TIMED_OUT. The status is reversible: when more hops of the transaction arrive later, correlation re-evaluates it.
  * <p>
  * Only a transaction that stalled while <i>live</i> raises an alert (one de-duplicated HIGH alert per node where such
  * transactions were last seen). Live uses the same rule as log alerts ({@code IngestionChunkWriter#isLive}): its last
- * entry was no older than {@code nib.alerts.live-window-minutes} plus the node's expected delivery interval when it
+ * entry was no older than the configured live window plus the node's expected delivery interval when it
  * arrived; a window of 0 treats every transaction as live. Transactions from back-filled (historical) files are marked
  * TIMED_OUT for review without an alert — their file already raised one {@code BACKFILL} summary.
  */
@@ -48,19 +50,36 @@ public class TraceTimeoutService {
     private final ServerNodeRepository nodes;
     private final RuleAlertPublisher alerts;
     private final Clock clock;
-    private final int timeoutMinutes;
-    private final int liveWindowMinutes;
+    private final IntSupplier timeoutMinutes;
+    private final IntSupplier liveWindowMinutes;
     private TransactionTemplate tx;
 
+    @Autowired
+    public TraceTimeoutService(TransactionTraceRepository traces, ServerNodeRepository nodes, RuleAlertPublisher alerts,
+                               Clock clock, SettingsService settings) {
+        this(traces, nodes, alerts, clock,
+            () -> settings.integer(SettingKeys.TRANSACTION_TIMEOUT_MINUTES),
+            () -> settings.integer(SettingKeys.ALERTS_LIVE_WINDOW_MINUTES));
+    }
+
+    /** Fixed thresholds (tests). */
     public TraceTimeoutService(TransactionTraceRepository traces, ServerNodeRepository nodes, RuleAlertPublisher alerts, Clock clock,
-                               @Value("${nib.transactions.timeout-minutes:15}") int timeoutMinutes,
-                               @Value("${nib.alerts.live-window-minutes:15}") int liveWindowMinutes) {
+                               int timeoutMinutes, int liveWindowMinutes) {
+        this(traces, nodes, alerts, clock, () -> timeoutMinutes, () -> liveWindowMinutes);
+    }
+
+    private TraceTimeoutService(TransactionTraceRepository traces, ServerNodeRepository nodes, RuleAlertPublisher alerts,
+                                Clock clock, IntSupplier timeoutMinutes, IntSupplier liveWindowMinutes) {
         this.traces = traces;
         this.nodes = nodes;
         this.alerts = alerts;
         this.clock = clock;
         this.timeoutMinutes = timeoutMinutes;
-        this.liveWindowMinutes = Math.max(0, liveWindowMinutes);
+        this.liveWindowMinutes = liveWindowMinutes;
+    }
+
+    private int liveWindowMinutes() {
+        return Math.max(0, liveWindowMinutes.getAsInt());
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -85,25 +104,26 @@ public class TraceTimeoutService {
     /** One pass (at most {@value #BATCH} transactions). Returns how many were marked TIMED_OUT. */
     @Transactional
     public int markTimedOut() {
-        if (timeoutMinutes <= 0) {
+        int timeout = timeoutMinutes.getAsInt();
+        if (timeout <= 0) {
             return 0;
         }
-        LocalDateTime cutoff = LocalDateTime.now(clock).minusMinutes(timeoutMinutes);
+        LocalDateTime cutoff = LocalDateTime.now(clock).minusMinutes(timeout);
         List<String> ids = traces.findTimeoutCandidates(cutoff, PageRequest.of(0, BATCH));
         if (ids.isEmpty()) {
             return 0;
         }
-        String reason = "No final status received within " + timeoutMinutes + " minutes.";
+        String reason = "No final status received within " + timeout + " minutes.";
         int marked = traces.markTimedOut(ids, cutoff, reason);
         if (marked > 0) {
-            raiseAlerts(ids);
+            raiseAlerts(ids, timeout);
         }
         return marked;
     }
 
     /** One de-duplicated alert per node where live timed-out transactions were last seen; back-filled ones are only counted. */
-    private void raiseAlerts(List<String> ids) {
-        Map<String, Integer> intervals = liveWindowMinutes == 0 ? Map.of() : expectedIntervals();
+    private void raiseAlerts(List<String> ids, int timeout) {
+        Map<String, Integer> intervals = liveWindowMinutes() == 0 ? Map.of() : expectedIntervals();
         Map<String, List<String>> byNode = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         int backfilled = 0;
         for (TransactionTrace t : traces.findAllWithHopsByTransactionIdIn(ids)) {
@@ -129,7 +149,7 @@ public class TraceTimeoutService {
             stalled.size() == 1 ? stalled.get(0) : null,
             "[Timed out] " + stalled.size() + " transaction(s) stalled after " + node,
             stalled.size() + " transaction(s) last seen on " + node + " had no final response code and no terminal hop "
-                + timeoutMinutes + " minutes after their last log entry arrived, e.g. "
+                + timeout + " minutes after their last log entry arrived, e.g. "
                 + String.join(", ", stalled.subList(0, Math.min(10, stalled.size())))
                 + ". Filter Transactions by status 'Timed out' to review them."));
     }
@@ -140,7 +160,8 @@ public class TraceTimeoutService {
      * alert is never suppressed for lack of data.
      */
     boolean stalledLive(TransactionTrace trace, TransactionHop last, Map<String, Integer> intervals) {
-        if (liveWindowMinutes == 0) {
+        int window = liveWindowMinutes();
+        if (window == 0) {
             return true;
         }
         LocalDateTime seen = lastSeen(last);
@@ -149,7 +170,7 @@ public class TraceTimeoutService {
             return true;
         }
         Integer interval = last.getServerName() == null ? null : intervals.get(last.getServerName().toLowerCase(Locale.ROOT));
-        return !seen.isBefore(arrived.minusMinutes(liveWindowMinutes + (interval == null ? 0L : interval)));
+        return !seen.isBefore(arrived.minusMinutes(window + (interval == null ? 0L : interval)));
     }
 
     private Map<String, Integer> expectedIntervals() {

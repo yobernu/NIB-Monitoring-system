@@ -7,6 +7,9 @@ import com.nibbank.monitor.repository.ServerNodeRepository;
 import com.nibbank.monitor.service.watcher.ScheduledLogWatcher;
 import com.nibbank.monitor.service.watcher.WatchFolderLayout;
 import com.nibbank.monitor.service.watcher.WatchFolders;
+import com.nibbank.monitor.service.SettingsService;
+import com.nibbank.monitor.settings.SettingKeys;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -27,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.LongSupplier;
 
 /**
  * The state of the folder data path in one view (GET /api/ingestion/status) and the facts the ingestion rules
@@ -45,14 +49,30 @@ public class IngestionStatusService {
     private final WatchFolders folders;
     private final IngestionDispatcher dispatcher;
     private final Clock clock;
-    private final long minFreeBytes;
+    /** Read per status read, so the low-disk floor can be changed on the settings page. */
+    private final LongSupplier minFreeBytes;
     private final Path spoolDir;
     private volatile LocalDateTime startedAt;
 
+    @Autowired
     public IngestionStatusService(ServerNodeRepository nodes, IngestionJobRepository jobs, ScheduledLogWatcher watcher,
                                   WatchFolders folders, IngestionDispatcher dispatcher, Clock clock,
-                                  @Value("${nib.ingestion.min-free-bytes:2147483648}") long minFreeBytes,
+                                  SettingsService settings,
                                   @Value("${nib.ingestion.spool-dir:./data/spool}") String spoolDir) {
+        this(nodes, jobs, watcher, folders, dispatcher, clock,
+            () -> settings.number(SettingKeys.INGESTION_MIN_FREE_BYTES), spoolDir);
+    }
+
+    /** Fixed low-disk floor (tests). */
+    public IngestionStatusService(ServerNodeRepository nodes, IngestionJobRepository jobs, ScheduledLogWatcher watcher,
+                                  WatchFolders folders, IngestionDispatcher dispatcher, Clock clock,
+                                  long minFreeBytes, String spoolDir) {
+        this(nodes, jobs, watcher, folders, dispatcher, clock, () -> minFreeBytes, spoolDir);
+    }
+
+    private IngestionStatusService(ServerNodeRepository nodes, IngestionJobRepository jobs, ScheduledLogWatcher watcher,
+                                   WatchFolders folders, IngestionDispatcher dispatcher, Clock clock,
+                                   LongSupplier minFreeBytes, String spoolDir) {
         this.nodes = nodes;
         this.jobs = jobs;
         this.watcher = watcher;
@@ -93,7 +113,7 @@ public class IngestionStatusService {
             }
             FileStore store = Files.getFileStore(existing);
             long free = store.getUsableSpace();
-            return new Disk(name, free, store.getTotalSpace(), free < minFreeBytes, null);
+            return new Disk(name, free, store.getTotalSpace(), free < minFreeBytes(), null);
         } catch (IOException | SecurityException e) {
             return new Disk(name, null, null, false, "not readable");
         }
@@ -110,7 +130,7 @@ public class IngestionStatusService {
     }
 
     public long minFreeBytes() {
-        return minFreeBytes;
+        return minFreeBytes.getAsLong();
     }
 
     public Map<String, Object> status() {

@@ -22,6 +22,16 @@ public class UserDTO {
     private List<String> permissions;
     private boolean passwordChangeRequired;
     private LocalDateTime lastLoginAt;
+    /** Locked out of signing in by repeated failures; set by the controller, not stored. */
+    private boolean locked;
+
+    public boolean isLocked() {
+        return locked;
+    }
+
+    public void setLocked(boolean locked) {
+        this.locked = locked;
+    }
 
     public static UserDTO fromEntity(User user) {
         if (user == null) return null;

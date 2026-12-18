@@ -1,5 +1,5 @@
 import React from 'react';
-import { KeyRound, Shield, Trash2, UserCog, Users } from 'lucide-react';
+import { KeyRound, LockOpen, Shield, Trash2, UserCog, Users } from 'lucide-react';
 import { Avatar, Badge, Button, EmptyState, IconButton, Skeleton, StatusBadge, Table, TBody, TD, TH, THead, TR } from '../ui';
 import RoleBadge from './RoleBadge';
 
@@ -20,6 +20,8 @@ export default function StaffTable({
   onEditProfile,
   onEditRoles,
   onResetPassword,
+  onUnlock,
+  unlockLoadingId,
   onDelete,
 }) {
   return (
@@ -84,6 +86,9 @@ export default function StaffTable({
                     {user.passwordChangeRequired && (
                       <Badge tone="warning" title="Must change password at next sign-in">PASSWORD RESET PENDING</Badge>
                     )}
+                    {user.locked && (
+                      <Badge tone="danger" title="Too many failed sign-ins; cannot sign in until unlocked">LOCKED OUT</Badge>
+                    )}
                   </div>
                 </TD>
                 <TD className="hidden 2xl:table-cell text-xs text-muted whitespace-nowrap tabular">{formatDateTime(user.lastLoginAt) || '—'}</TD>
@@ -102,6 +107,17 @@ export default function StaffTable({
                     <IconButton size="sm" variant="secondary" icon={UserCog} label="Edit profile" onClick={() => onEditProfile(user)} />
                     <IconButton size="sm" variant="secondary" icon={Shield} label="Edit Roles" onClick={() => onEditRoles(user)} />
                     <IconButton size="sm" variant="secondary" icon={KeyRound} label="Reset Password" onClick={() => onResetPassword(user)} />
+                    {user.locked && (
+                      <IconButton
+                        size="sm"
+                        variant="soft"
+                        icon={LockOpen}
+                        label={`Unlock ${user.username}`}
+                        title="Clear the sign-in lockout; the password is unchanged"
+                        loading={unlockLoadingId === user.id}
+                        onClick={() => onUnlock(user)}
+                      />
+                    )}
                     <IconButton
                       size="sm"
                       variant="danger-soft"

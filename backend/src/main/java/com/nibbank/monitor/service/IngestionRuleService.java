@@ -8,7 +8,8 @@ import com.nibbank.monitor.service.ingestion.IngestionStatusService;
 import com.nibbank.monitor.service.watcher.ScheduledLogWatcher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
+import com.nibbank.monitor.settings.SettingKeys;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -19,14 +20,16 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 
 /**
  * Alert rules for the folder data path (FR-6.1), evaluated with the other rules' cadence:
  * <ul>
  *   <li><b>SILENCE:&lt;node&gt;</b> – a node with an expected delivery interval delivered nothing for twice that interval;</li>
  *   <li><b>STUCK_FILE:&lt;node&gt;</b> – a file that cannot be moved, or that has kept changing for
- *       {@code nib.alerts.rules.stuck-file-minutes} (a live log written straight into the drop folder);</li>
- *   <li><b>DISK_LOW:&lt;area&gt;</b> – a watch folder or the upload spool has less than {@code nib.ingestion.min-free-bytes}.</li>
+ *       the configured stuck-delivery threshold (a live log written straight into the drop folder);</li>
+ *   <li><b>DISK_LOW:&lt;area&gt;</b> – a watch folder or the upload spool has less than the configured low-disk floor.</li>
  * </ul>
  * Failed and rejected deliveries alert when they happen (INGESTION_FAILED / INGESTION_REJECTED). All alerts are
  * de-duplicated by rule key ({@link RuleAlertPublisher}).
@@ -43,25 +46,42 @@ public class IngestionRuleService {
     private final IngestionStatusService status;
     private final RuleAlertPublisher alerts;
     private final Clock clock;
-    private final boolean enabled;
-    private final int stuckFileMinutes;
+    private final BooleanSupplier enabled;
+    private final IntSupplier stuckFileMinutes;
 
+    @Autowired
     public IngestionRuleService(ServerNodeRepository nodes, ScheduledLogWatcher watcher, IngestionStatusService status,
-                                RuleAlertPublisher alerts, Clock clock,
-                                @Value("${nib.alerts.rules.enabled:true}") boolean enabled,
-                                @Value("${nib.alerts.rules.stuck-file-minutes:30}") int stuckFileMinutes) {
+                                RuleAlertPublisher alerts, Clock clock, SettingsService settings) {
+        this(nodes, watcher, status, alerts, clock,
+            () -> settings.flag(SettingKeys.ALERT_RULES_ENABLED),
+            () -> settings.integer(SettingKeys.ALERT_RULES_STUCK_FILE_MINUTES));
+    }
+
+    /** Fixed thresholds (tests). */
+    public IngestionRuleService(ServerNodeRepository nodes, ScheduledLogWatcher watcher, IngestionStatusService status,
+                                RuleAlertPublisher alerts, Clock clock, boolean enabled, int stuckFileMinutes) {
+        this(nodes, watcher, status, alerts, clock, () -> enabled, () -> stuckFileMinutes);
+    }
+
+    private IngestionRuleService(ServerNodeRepository nodes, ScheduledLogWatcher watcher, IngestionStatusService status,
+                                 RuleAlertPublisher alerts, Clock clock, BooleanSupplier enabled, IntSupplier stuckFileMinutes) {
         this.nodes = nodes;
         this.watcher = watcher;
         this.status = status;
         this.alerts = alerts;
         this.clock = clock;
         this.enabled = enabled;
-        this.stuckFileMinutes = Math.max(1, stuckFileMinutes);
+        this.stuckFileMinutes = stuckFileMinutes;
+    }
+
+    /** Minutes a delivery may keep changing before it is reported stuck (at least one). */
+    private int stuckFileMinutes() {
+        return Math.max(1, stuckFileMinutes.getAsInt());
     }
 
     @Scheduled(fixedDelayString = "${nib.alerts.rules.interval-ms:60000}", initialDelayString = "${nib.alerts.rules.initial-delay-ms:30000}")
     public void evaluateScheduled() {
-        if (!enabled) {
+        if (!enabled.getAsBoolean()) {
             return;
         }
         try {
@@ -88,7 +108,8 @@ public class IngestionRuleService {
                     + "; files are expected every " + n.getExpectedIntervalMinutes() + " minutes. Check the delivery job on the node.")
                 .ifPresent(raised::add);
         }
-        Instant cutoff = clock.instant().minus(Duration.ofMinutes(stuckFileMinutes));
+        int stuckAfterMinutes = stuckFileMinutes();
+        Instant cutoff = clock.instant().minus(Duration.ofMinutes(stuckAfterMinutes));
         for (Map.Entry<String, ScheduledLogWatcher.Backlog> e : watcher.backlog().entrySet()) {
             ScheduledLogWatcher.Backlog b = e.getValue();
             boolean waitingLong = Instant.ofEpochMilli(b.oldestSeenMs()).isBefore(cutoff);
@@ -99,7 +120,7 @@ public class IngestionRuleService {
                 "[Delivery stuck] " + b.files() + " file(s) waiting for " + e.getKey(),
                 b.files() + " file(s) for " + e.getKey() + " are waiting in the watch folders"
                     + (b.stuck() > 0 ? "; " + b.stuck() + " could not be moved (check folder permissions)" : "")
-                    + (waitingLong ? "; one has kept changing for " + stuckFileMinutes + "+ minutes — deliver closed files or "
+                    + (waitingLong ? "; one has kept changing for " + stuckAfterMinutes + "+ minutes — deliver closed files or "
                         + "copy them under a temporary name (*.part) and rename when complete" : "") + ".")
                 .ifPresent(raised::add);
         }

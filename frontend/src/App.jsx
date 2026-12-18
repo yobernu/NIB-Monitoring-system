@@ -21,6 +21,7 @@ const IncidentsPage = lazy(() => import('./pages/IncidentsPage'));
 const AuditPage = lazy(() => import('./pages/AuditPage'));
 const IngestionPage = lazy(() => import('./pages/IngestionPage'));
 const RetentionPage = lazy(() => import('./pages/RetentionPage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 
 function PageFallback() {
   return (
@@ -78,6 +79,7 @@ export function AppRoutes() {
           <Route path="users" element={page('users', UsersAdminPage)} />
           <Route path="audit" element={page('audit', AuditPage)} />
           <Route path="retention" element={page('retention', RetentionPage)} />
+          <Route path="settings" element={page('settings', SettingsPage)} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Route>

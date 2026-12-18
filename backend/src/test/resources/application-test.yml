@@ -15,6 +15,9 @@ spring:
       ddl-auto: validate
     show-sql: false
 
+# The nib.* entries below that are now run-time settings (alerts.live-window-minutes, alerts.rules.enabled,
+# security.login.*) are read once, when SettingsService seeds app_settings for this context, and then owned by the
+# database — exactly as a deployment's environment file is on the first start after the upgrade.
 nib:
   bootstrap:
     seed-demo-users: true

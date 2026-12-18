@@ -6,6 +6,8 @@ import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.io.Decoders;
 import io.jsonwebtoken.security.Keys;
+import com.nibbank.monitor.service.SettingsService;
+import com.nibbank.monitor.settings.SettingKeys;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,6 +19,7 @@ import javax.crypto.SecretKey;
 import java.util.Date;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.LongSupplier;
 
 /**
  * Issues and verifies stateless access tokens (NFR-1.2): HMAC-SHA384, fixed issuer, unique id.
@@ -37,13 +40,27 @@ public class JwtTokenProvider {
         java.util.regex.Pattern.compile("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{64}$");
 
     private final SecretKey key;
-    private final long expirationMs;
+    /** Read when a token is issued, so a change to the session length applies to the next sign-in. */
+    private final LongSupplier expirationMs;
     private final String issuer;
 
+    /**
+     * The signing key stays a deployment secret ({@code NIB_JWT_SECRET}); only the session length is editable
+     * on the settings page.
+     */
     @Autowired
     public JwtTokenProvider(@Value("${nib.security.jwt.secret}") String secret,
-                            @Value("${nib.security.jwt.expiration-ms:86400000}") long expirationMs,
+                            SettingsService settings,
                             @Value("${nib.security.jwt.issuer:" + DEFAULT_ISSUER + "}") String issuer) {
+        this(secret, () -> settings.number(SettingKeys.JWT_EXPIRATION_MS), issuer);
+    }
+
+    /** Fixed expiry (tests). */
+    public JwtTokenProvider(String secret, long expirationMs, String issuer) {
+        this(secret, () -> expirationMs, issuer);
+    }
+
+    private JwtTokenProvider(String secret, LongSupplier expirationMs, String issuer) {
         if (secret == null || secret.isBlank()) {
             throw new IllegalStateException("nib.security.jwt.secret (NIB_JWT_SECRET) must be configured");
         }
@@ -77,7 +94,7 @@ public class JwtTokenProvider {
             .issuer(issuer)
             .subject(username)
             .issuedAt(now)
-            .expiration(new Date(now.getTime() + expirationMs))
+            .expiration(new Date(now.getTime() + expirationMs.getAsLong()))
             .signWith(key, Jwts.SIG.HS384)
             .compact();
     }

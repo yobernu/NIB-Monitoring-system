@@ -8,6 +8,8 @@ import com.nibbank.monitor.repository.IngestionJobRepository;
 import com.nibbank.monitor.util.LogSanitizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import com.nibbank.monitor.service.SettingsService;
+import com.nibbank.monitor.settings.SettingKeys;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -30,6 +32,7 @@ import java.util.HexFormat;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
+import java.util.function.IntSupplier;
 
 /**
  * Ingestion jobs (FR-1.1 / FR-1.2, NFR-2.1) — the façade used by the API.
@@ -54,18 +57,19 @@ public class IngestionJobService {
     private final IngestionJobRegistry registry;
     private final IngestionDispatcher dispatcher;
     private final Path spoolDir;
-    private final int maxQueuedUploads;
+    /** Read per upload, so the queue depth can be changed on the settings page. */
+    private final IntSupplier maxQueuedUploads;
 
     public IngestionJobService(IngestionJobRepository jobs,
                                IngestionJobRegistry registry,
                                IngestionDispatcher dispatcher,
                                @Value("${nib.ingestion.spool-dir:./data/spool}") String spoolDir,
-                               @Value("${nib.ingestion.max-queued-uploads:20}") int maxQueuedUploads) {
+                               SettingsService settings) {
         this.jobs = jobs;
         this.registry = registry;
         this.dispatcher = dispatcher;
         this.spoolDir = Paths.get(spoolDir).toAbsolutePath().normalize();
-        this.maxQueuedUploads = Math.max(1, maxQueuedUploads);
+        this.maxQueuedUploads = () -> Math.max(1, settings.integer(SettingKeys.INGESTION_MAX_QUEUED_UPLOADS));
     }
 
     // ------------------------------------------------------------------ uploads
@@ -90,7 +94,7 @@ public class IngestionJobService {
             }
             String checksum = fp.sha256();
             IngestionJob job = registry.registerUpload(fileName, serverName, logFormat, checksum, size, spool.toString(),
-                username, maxQueuedUploads, fp.prefixDigests());
+                username, maxQueuedUploads.getAsInt(), fp.prefixDigests());
             handedOver = true;
             dispatcher.wakeUp();
             securityAudit.info("LOG_UPLOAD_QUEUED user={} job={} server={} file={} bytes={} sha256={}",

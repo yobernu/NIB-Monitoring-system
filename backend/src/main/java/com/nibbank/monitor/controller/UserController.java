@@ -61,7 +61,7 @@ public class UserController {
     public ResponseEntity<List<UserDTO>> getAllUsers() {
         return ResponseEntity.ok(userRepository.findAll().stream()
             .filter(u -> u.getDeletedAt() == null)
-            .map(UserDTO::fromEntity)
+            .map(this::withLockState)
             .toList());
     }
 
@@ -69,7 +69,45 @@ public class UserController {
     @GetMapping("/{id}")
     @Transactional(readOnly = true)
     public ResponseEntity<UserDTO> getUserById(@PathVariable Long id) {
-        return ResponseEntity.ok(UserDTO.fromEntity(findUser(id)));
+        return ResponseEntity.ok(withLockState(findUser(id)));
+    }
+
+    /** The stored account plus whether repeated sign-in failures have locked it right now. */
+    private UserDTO withLockState(User user) {
+        UserDTO dto = UserDTO.fromEntity(user);
+        if (dto != null) {
+            dto.setLocked(loginAttemptService.isLockedOut(user.getUsername()));
+        }
+        return dto;
+    }
+
+    /**
+     * Releases a sign-in lockout without touching the password. The way back for a colleague who mistyped their
+     * password more often than the limit on the settings page allows.
+     */
+    @Operation(summary = "Unlock a locked-out account",
+               description = "Clears the recorded sign-in failures for one staff account so the user can try again immediately. The password is unchanged.")
+    @PostMapping("/{id}/unlock")
+    @Transactional(readOnly = true)
+    public ResponseEntity<UserDTO> unlockUser(@PathVariable Long id, Authentication authentication) {
+        User user = findUser(id);
+        loginAttemptService.reset(user.getUsername());
+        securityAudit.info("USER_UNLOCKED by={} user={}", actor(authentication), LogSanitizer.clean(user.getUsername()));
+        return ResponseEntity.ok(withLockState(user));
+    }
+
+    /**
+     * Clears every recorded sign-in failure, for accounts and for client addresses. A per-account unlock cannot
+     * release an address that was throttled for password spraying, so this is the only way back when a tight
+     * per-address limit has caught staff who share one address.
+     */
+    @Operation(summary = "Clear every sign-in lockout",
+               description = "Clears the recorded sign-in failures for all accounts and all client addresses. Passwords are unchanged.")
+    @PostMapping("/lockouts/clear")
+    public ResponseEntity<Map<String, Object>> clearLockouts(Authentication authentication) {
+        int cleared = loginAttemptService.clearAll();
+        securityAudit.info("LOGIN_LOCKOUTS_CLEARED by={} keys={}", actor(authentication), cleared);
+        return ResponseEntity.ok(Map.of("cleared", cleared));
     }
 
     @Operation(summary = "Create staff account", description = "Provisions a new staff user account with temporary credentials and assigned RBAC roles.")

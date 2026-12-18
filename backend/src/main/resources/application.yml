@@ -97,6 +97,15 @@ spring:
         default_batch_fetch_size: 100
 
 nib:
+  # ---------------------------------------------------------------------------------------------
+  # Only what belongs to the host and its secrets is configured here. Every operational parameter
+  # (alert thresholds, ingestion and watcher limits, log query bounds, sign-in lockout, session
+  # length and retention periods) lives in the database, in table app_settings, and is changed by an
+  # administrator under Settings in the application — no restart, and the change is audited.
+  #
+  # On the first start after the upgrade each of those is seeded from the property it used to have
+  # here (so an existing environment file is honoured once) and then owned by the database.
+  # ---------------------------------------------------------------------------------------------
   # Zone of stored timestamps; node log times are converted into it (default: the server's zone)
   time:
     zone: ${NIB_TIME_ZONE:}
@@ -114,18 +123,14 @@ nib:
   security:
     jwt:
       secret: ${NIB_JWT_SECRET}
-      expiration-ms: ${NIB_JWT_EXPIRATION_MS:86400000} # 24 h (RAD NFR-1.2)
       issuer: nib-monitor
+      # expiration-ms: Settings -> Sign-in & sessions
     aes:
       master-key: ${NIB_AES_MASTER_KEY}
     cors:
       # Empty = same-origin only (the SPA is served by this application).
       allowed-origins: ${NIB_CORS_ALLOWED_ORIGINS:}
-    login:
-      max-attempts-per-user: 5
-      max-attempts-per-ip: 50
-      window-minutes: 15
-      lock-minutes: 15
+    # login lockout (attempts, window, lock duration): Settings -> Sign-in & sessions
   log:
     ingestion:
       directory: ./data/logs
@@ -133,72 +138,35 @@ nib:
       # Comma-separated list of incoming directories (RAD FR-1.1); one sub-folder per node (created automatically)
       directories: ${NIB_LOG_WATCHER_DIRS:./data/logs/watch/incoming}
       interval-ms: 3000
-      # A file is taken once size and modification time are unchanged over this many scans spanning min-stable-ms
-      stable-scans: 2
-      min-stable-ms: 5000
-      max-depth: 4                  # folder levels below a node folder
-      max-file-bytes: ${NIB_WATCHER_MAX_FILE_BYTES:5368709120}   # 5 GiB (also the decompressed limit of .gz files)
-      gzip-max-ratio: 200
       node-folder-permissions: ${NIB_WATCHER_NODE_FOLDER_PERMISSIONS:rwxrwx---}
-  export:
-    max-rows: ${NIB_EXPORT_MAX_ROWS:10000}
-  logs:
-    count-cap: 10000                # /api/logs totals are exact up to this many rows ("10,000+" beyond)
-    query-timeout-ms: 10000         # statement timeout for one Logs page; over-broad searches get 422
+      # stability rules, folder depth, file-size and gzip limits: Settings -> Folder watcher
+  # export.max-rows, logs.count-cap and logs.query-timeout-ms: Settings -> Logs & export
   logging:
     dir: ${NIB_LOG_DIR:./logs}      # application + security-audit log files (see logback-spring.xml)
   flyway:
     # One-shot recovery after a failed migration (see config/FlywayConfig); never leave it on
     repair-before-migrate: ${NIB_FLYWAY_REPAIR:false}
   ingestion:
-    chunk-size: 500                 # entries per database transaction
-    workers: ${NIB_INGESTION_WORKERS:3}  # parallel ingestion jobs (at most one per node)
+    workers: ${NIB_INGESTION_WORKERS:3}  # parallel ingestion jobs (at most one per node); fixed thread pool, set at start-up
     dispatch-interval-ms: 2000
-    min-free-bytes: ${NIB_INGESTION_MIN_FREE_BYTES:2147483648}   # DISK_LOW alert / health below this (2 GiB)
-    max-queued-uploads: ${NIB_INGESTION_MAX_QUEUED:20}
     # Private copies of uploads while they are processed (deleted afterwards). Keep on an encrypted volume.
     spool-dir: ${NIB_INGESTION_SPOOL_DIR:./data/spool}
+    # chunk size, entry limits, queue depth, low-disk floor and the crashed-job grace period: Settings -> Ingestion
   transactions:
-    # IN_PROGRESS transactions with nothing new for this long (arrival time) become TIMED_OUT; 0 = never
-    timeout-minutes: ${NIB_TRANSACTION_TIMEOUT_MINUTES:15}
-    timeout-check-ms: 60000
+    timeout-check-ms: 60000         # how often stalled transactions are looked for (the time-out itself is a setting)
   cache:
-    stats-ttl: 5s                   # dashboard aggregates are recomputed at most once per TTL
+    stats-ttl: 5s                   # dashboard aggregates are recomputed at most once per TTL (cache built at start-up)
   stats:
     reconcile-interval-ms: 600000   # per-node counters re-based on stored rows every 10 min
     reconcile-initial-delay-ms: 60000
-  retention:
-    # Opt-in. The PII audit ledger, incidents and users are never purged.
-    enabled: ${NIB_RETENTION_ENABLED:false}
-    logs-days: ${NIB_RETENTION_LOGS_DAYS:180}
-    traces-days: ${NIB_RETENTION_TRACES_DAYS:180}
-    alerts-days: ${NIB_RETENTION_ALERTS_DAYS:365}
-    # Archived copies of delivered files (processed/, rejected/, duplicates/); failed/ is never purged
-    archive-days: ${NIB_RETENTION_ARCHIVE_DAYS:30}
-    batch-size: 5000
-    cron: "0 30 2 * * *"            # 02:30 server time
-  nodes:
-    # A node degraded automatically by a live CRITICAL entry returns to ONLINE after this quiet period; 0 = never
-    recovery-quiet-minutes: ${NIB_NODE_RECOVERY_QUIET_MINUTES:30}
+  # retention periods and schedule: Settings -> Data retention
   alerts:
-    # Entries newer than (arrival - this window - the node's expected delivery interval) are "live" and alert
-    # individually; older ones (back-filled files) are summarised once per ingestion job. 0 = every entry is live
-    live-window-minutes: ${NIB_ALERT_LIVE_WINDOW_MINUTES:15}
     rules:
-      enabled: ${NIB_ALERT_RULES_ENABLED:true}
-      interval-ms: 60000
+      interval-ms: 60000            # how often the rules are evaluated (the thresholds themselves are settings)
       initial-delay-ms: 30000
-      burst-threshold: 5          # > N ERROR/CRITICAL lines per server ...
-      window-seconds: 60          # ... within this window
-      latency-threshold-ms: 3500  # end-to-end transaction latency (RAD FR-6.1)
-      cooldown-minutes: 15        # minimum gap between alerts with the same rule key
-      silence-minutes: ${NIB_ALERT_SILENCE_MINUTES:0}  # 0 = disabled
     email:
-      enabled: ${NIB_ALERT_EMAIL_ENABLED:false}
-      auto-dispatch-critical: ${NIB_ALERT_EMAIL_AUTO_CRITICAL:false}
-      from: ${NIB_ALERT_EMAIL_FROM:alerts@nibbank.et}
-      to: ${NIB_ALERT_EMAIL_TO:operations@nibbank.et}
       smtp-password: ${NIB_SMTP_PASSWORD:}  # also stored AES-encrypted in system_configs
+      # enabled, sender and recipients: Settings -> Alert e-mail
 
 # --- operations endpoints: only health and info are exposed --------------------------
 management:

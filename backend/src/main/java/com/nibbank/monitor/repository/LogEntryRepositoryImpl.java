@@ -24,8 +24,15 @@ public class LogEntryRepositoryImpl implements LogEntryRepositoryCustom {
     @PersistenceContext
     private EntityManager em;
 
-    @org.springframework.beans.factory.annotation.Value("${nib.logs.query-timeout-ms:10000}")
-    private int queryTimeoutMs = 10_000;
+    /** Read per query from the settings page (group "Logs & export"). */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.nibbank.monitor.service.SettingsService settings;
+
+    private int queryTimeoutMs() {
+        return settings == null
+            ? 10_000
+            : settings.integer(com.nibbank.monitor.settings.SettingKeys.LOGS_QUERY_TIMEOUT_MS);
+    }
 
     @Override
     public CappedPage findPageCapped(Specification<LogEntry> spec, Pageable pageable, int countCap) {
@@ -39,7 +46,7 @@ public class LogEntryRepositoryImpl implements LogEntryRepositoryCustom {
         }
         query.orderBy(QueryUtils.toOrders(pageable.getSort(), root, cb));
         List<LogEntry> content = em.createQuery(query)
-            .setHint(TIMEOUT_HINT, queryTimeoutMs)
+            .setHint(TIMEOUT_HINT, queryTimeoutMs())
             .setFirstResult((int) pageable.getOffset())
             .setMaxResults(pageable.getPageSize())
             .getResultList();
@@ -55,7 +62,7 @@ public class LogEntryRepositoryImpl implements LogEntryRepositoryCustom {
         if (idWhere != null) {
             ids.where(idWhere);
         }
-        int found = em.createQuery(ids).setHint(TIMEOUT_HINT, queryTimeoutMs).setMaxResults(countCap + 1).getResultList().size();
+        int found = em.createQuery(ids).setHint(TIMEOUT_HINT, queryTimeoutMs()).setMaxResults(countCap + 1).getResultList().size();
         boolean capped = found > countCap;
         return new CappedPage(content, pageable.getPageNumber(), pageable.getPageSize(), capped ? countCap : found, capped);
     }
