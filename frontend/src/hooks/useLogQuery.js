@@ -31,7 +31,10 @@ export const SEARCH_IN = Object.freeze({
 export const DEFAULT_LOG_FILTERS = Object.freeze({
   mode: 'ALL',
   serverName: 'ALL',
+  channel: 'ALL',
   logLevel: 'ALL',
+  from: '',
+  to: '',
   search: '',
   searchIn: SEARCH_IN.AUTO,
   businessOnly: false,
@@ -44,6 +47,15 @@ export function toLogParams(filters, page, size = LOG_PAGE_SIZE) {
   else if (filters.mode === 'HISTORY') params.isOnline = false;
   if (filters.serverName && filters.serverName !== 'ALL') params.serverName = filters.serverName;
   if (filters.logLevel && filters.logLevel !== 'ALL') params.logLevel = filters.logLevel;
+  if (filters.channel && filters.channel !== 'ALL') params.channel = filters.channel;
+  // Date range: sent as written (yyyy-mm-dd from the date inputs). Both ends are inclusive and a plain date
+  // covers the whole day, so the user does not have to think about the last second of the last day.
+  // Online mode is what is arriving now and offers no date boxes, so a range left over from another mode is
+  // not sent either: what the page shows and what it asked for stay the same thing.
+  const from = filters.mode === 'ONLINE' || typeof filters.from !== 'string' ? '' : filters.from.trim();
+  const to = filters.mode === 'ONLINE' || typeof filters.to !== 'string' ? '' : filters.to.trim();
+  if (from) params.from = from;
+  if (to) params.to = to;
   const search = typeof filters.search === 'string' ? filters.search.trim() : '';
   if (search) {
     params.search = search;

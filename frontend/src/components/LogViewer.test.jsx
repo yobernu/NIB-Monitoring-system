@@ -7,7 +7,10 @@ import { renderWithProviders, PERSONAS } from '../test/utils';
 
 vi.mock('../api/client', async (importOriginal) => ({
   ...(await importOriginal()),
-  logsApi: { getLogs: vi.fn(), unmask: vi.fn(), exportCsv: vi.fn() },
+  logsApi: {
+    getLogs: vi.fn(), unmask: vi.fn(), exportCsv: vi.fn(),
+    getChannels: vi.fn(() => Promise.resolve({ data: ['SUPERAPP', 'USSD'] })),
+  },
 }));
 
 const SERVERS = [
@@ -17,10 +20,13 @@ const SERVERS = [
   { name: 'nib-ethswitch-gw01' },
 ];
 
+// Swapped by the tests that need nodes with a configured channel; reset before each test
+let telemetryServers = SERVERS;
+
 // Server options come from the shared, polled telemetry (GET /api/servers)
 vi.mock('../state/TelemetryProvider', async (importOriginal) => ({
   ...(await importOriginal()),
-  useTelemetry: () => ({ servers: SERVERS, version: 0, stats: null, txStats: null, refreshAll: () => {}, loadServers: () => {} }),
+  useTelemetry: () => ({ servers: telemetryServers, version: 0, stats: null, txStats: null, refreshAll: () => {}, loadServers: () => {} }),
 }));
 
 const logs = [
@@ -150,9 +156,22 @@ describe('LogViewer — filters (FR-3.1 / FR-3.3)', () => {
   it('search box emits the typed value and is labelled', async () => {
     const { user, onFilterChange } = setup();
     const box = screen.getByRole('searchbox', { name: 'Search logs' });
-    expect(box).toHaveAttribute('placeholder', 'Search logs / TxID...');
+    expect(box).toHaveAttribute('placeholder', 'Search logs, TxID, account, phone...');
     await user.type(box, 'T');
     expect(onFilterChange).toHaveBeenCalledWith('search', 'T');
+  });
+
+  it('renders dedicated Account and Phone columns including creditor account', () => {
+    setup({
+      logs: [
+        { ...logs[0], creditorAccount: '1000****6655' },
+        { ...logs[1], phoneNumber: '+2519****9988' },
+      ],
+    });
+    expect(screen.getByRole('columnheader', { name: 'Account' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Phone' })).toBeInTheDocument();
+    expect(screen.getByText(/To: 1000\*\*\*\*6655/)).toBeInTheDocument();
+    expect(screen.getByText(/\+2519\*\*\*\*9988/)).toBeInTheDocument();
   });
 });
 
@@ -403,7 +422,7 @@ describe('LogViewer — Phase 3 search strategy, capped totals and errors', () =
     expect(within(searchIn).getAllByRole('option').map((o) => o.value)).toEqual(['AUTO', 'TEXT', 'TRANSACTION', 'CUSTOMER']);
     expect(searchIn).toHaveDisplayValue('Auto');
     const box = screen.getByRole('searchbox', { name: 'Search logs' });
-    expect(box).toHaveAccessibleDescription(/an ID with digits matches transaction, account or phone/i);
+    expect(box).toHaveAccessibleDescription(/supports partial and suffix matches/i);
 
     await user.selectOptions(searchIn, 'CUSTOMER');
     expect(onFilterChange).toHaveBeenCalledWith('searchIn', 'CUSTOMER');
@@ -412,7 +431,7 @@ describe('LogViewer — Phase 3 search strategy, capped totals and errors', () =
   it('reflects a non-default strategy', () => {
     setup({ filters: { ...defaultFilters, searchIn: 'TRANSACTION' } });
     expect(screen.getByRole('combobox', { name: 'Search in' })).toHaveDisplayValue('Transaction ID');
-    expect(screen.getByRole('searchbox', { name: 'Search logs' })).toHaveAttribute('placeholder', 'Transaction ID or prefix...');
+    expect(screen.getByRole('searchbox', { name: 'Search logs' })).toHaveAttribute('placeholder', 'Transaction or IPS message ID...');
   });
 
   it('a capped total is shown as a lower bound', () => {
@@ -467,5 +486,139 @@ describe('LogViewer — FR-3.2 customer account verification', () => {
     await user.keyboard('{Escape}');
     await user.click(screen.getByText('unverified one'));
     expect(within(screen.getByRole('dialog', { name: 'Log entry #8' })).getByText('Unverified account')).toBeInTheDocument();
+  });
+});
+
+describe('LogViewer — channel (issue #3)', () => {
+  beforeEach(() => {
+    telemetryServers = SERVERS;
+  });
+
+  it('offers the channels the server reports and reports the choice as a filter change', async () => {
+    const { user, onFilterChange } = setup();
+
+    const select = await screen.findByLabelText('Channel');
+    expect(within(select).getByRole('option', { name: 'All channels' })).toBeInTheDocument();
+    // Codes read better as words in the list, while the value stays the stored code
+    expect(within(select).getByRole('option', { name: 'SUPERAPP' })).toBeInTheDocument();
+
+    await user.selectOptions(select, 'USSD');
+    expect(onFilterChange).toHaveBeenCalledWith('channel', 'USSD');
+  });
+
+  it('shows each entry\'s channel, and a dash when it has none', async () => {
+    setup({
+      logs: [
+        { ...logs[0], channel: 'MOBILE_APP' },
+        { ...logs[1], channel: null },
+      ],
+    });
+
+    const row = (await screen.findByText('TX-NIB-10001')).closest('tr');
+    expect(within(row).getByText('MOBILE APP')).toBeInTheDocument();
+    expect(within(row).getByTitle('MOBILE_APP')).toBeInTheDocument();
+  });
+
+  it('leaves the filter out when the installation has no channels configured', async () => {
+    logsApi.getChannels.mockResolvedValueOnce({ data: [] });
+    setup();
+    await screen.findByText('TX-NIB-10001');
+    expect(screen.queryByLabelText('Channel')).toBeNull();
+  });
+
+  it('falls back to the nodes\' configured channels when the channel list cannot be read', async () => {
+    telemetryServers = [
+      { name: 'nib-superapp-srv01', channel: 'SUPERAPP' },
+      { name: 'nib-ethswitch-gw01', channel: 'ETHSWITCH' },
+      { name: 'nib-wso2-esb01' },
+    ];
+    logsApi.getChannels.mockRejectedValueOnce(new Error('offline'));
+    setup();
+
+    const select = await screen.findByLabelText('Channel');
+    expect(within(select).getByRole('option', { name: 'ETHSWITCH' })).toBeInTheDocument();
+    expect(within(select).getByRole('option', { name: 'SUPERAPP' })).toBeInTheDocument();
+    // Sorted, and a node without a channel contributes nothing
+    expect(within(select).getAllByRole('option').map((o) => o.textContent))
+      .toEqual(['All channels', 'ETHSWITCH', 'SUPERAPP']);
+  });
+
+  it('keeps showing the channel being filtered on even if it is no longer configured', async () => {
+    logsApi.getChannels.mockResolvedValueOnce({ data: ['SUPERAPP'] });
+    setup({ filters: { ...defaultFilters, channel: 'RETIRED_USSD' } });
+
+    const select = await screen.findByLabelText('Channel');
+    expect(select).toHaveValue('RETIRED_USSD');
+  });
+});
+
+describe('LogViewer — date range (issue #4)', () => {
+  beforeEach(() => {
+    telemetryServers = SERVERS;
+  });
+
+  it('reports each end of the range as a filter change', async () => {
+    const { user, onFilterChange } = setup();
+
+    await user.type(await screen.findByLabelText('From date'), '2026-09-25');
+    expect(onFilterChange).toHaveBeenCalledWith('from', '2026-09-25');
+
+    await user.type(screen.getByLabelText('To date'), '2026-09-27');
+    expect(onFilterChange).toHaveBeenCalledWith('to', '2026-09-27');
+  });
+
+  it('shows the dates in force and clears both with one button', async () => {
+    const { user, onFilterChange } = setup({ filters: { ...defaultFilters, from: '2026-09-25', to: '2026-09-27' } });
+
+    expect(await screen.findByLabelText('From date')).toHaveValue('2026-09-25');
+    expect(screen.getByLabelText('To date')).toHaveValue('2026-09-27');
+
+    await user.click(screen.getByRole('button', { name: 'Clear dates' }));
+    expect(onFilterChange).toHaveBeenCalledWith('from', '');
+    expect(onFilterChange).toHaveBeenCalledWith('to', '');
+  });
+
+  it('offers nothing to clear while no date is set', async () => {
+    setup();
+    await screen.findByText('TX-NIB-10001');
+    expect(screen.queryByRole('button', { name: 'Clear dates' })).toBeNull();
+  });
+
+  it('stops each end from being picked past the other', async () => {
+    setup({ filters: { ...defaultFilters, from: '2026-09-25', to: '2026-09-27' } });
+
+    expect(await screen.findByLabelText('From date')).toHaveAttribute('max', '2026-09-27');
+    expect(screen.getByLabelText('To date')).toHaveAttribute('min', '2026-09-25');
+  });
+
+  it('offers no dates in Online mode: live telemetry is what is arriving now', async () => {
+    setup({ filters: { ...defaultFilters, mode: 'ONLINE' } });
+    await screen.findByText('TX-NIB-10001');
+    expect(screen.queryByLabelText('From date')).toBeNull();
+    expect(screen.queryByLabelText('To date')).toBeNull();
+  });
+
+  it('clears the range when the mode is switched to Online, so nothing filters from behind a hidden box', async () => {
+    const { user, onFilterChange } = setup({ filters: { ...defaultFilters, from: '2026-09-25', to: '2026-09-27' } });
+
+    await user.click(await screen.findByRole('radio', { name: 'Online' }));
+    expect(onFilterChange).toHaveBeenCalledWith('mode', 'ONLINE');
+    expect(onFilterChange).toHaveBeenCalledWith('from', '');
+    expect(onFilterChange).toHaveBeenCalledWith('to', '');
+  });
+
+  it('keeps the range when the mode is switched to History', async () => {
+    const { user, onFilterChange } = setup({ filters: { ...defaultFilters, from: '2026-09-25', to: '2026-09-27' } });
+
+    await user.click(await screen.findByRole('radio', { name: 'History' }));
+    expect(onFilterChange).toHaveBeenCalledWith('mode', 'HISTORY');
+    expect(onFilterChange).not.toHaveBeenCalledWith('from', '');
+  });
+
+  it('says so when a typed range ends before it starts', async () => {
+    setup({ filters: { ...defaultFilters, from: '2026-09-30', to: '2026-09-25' } });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('The first date is after the second');
+    expect(screen.getByLabelText('From date')).toHaveAttribute('aria-invalid', 'true');
   });
 });

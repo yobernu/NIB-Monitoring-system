@@ -16,7 +16,7 @@ vi.mock('../api/client', async (importOriginal) => {
   return {
     ...actual,
     authApi: { login: ok({}), getMe: vi.fn().mockRejectedValue(new Error('offline')), logout: ok({}), changePassword: ok({}) },
-    logsApi: { ...actual.logsApi, getStats: ok({ totalLogs: 5, activeAlerts: 3 }), getLogs: ok({ logs: [], totalItems: 0, totalPages: 1 }), simulateLiveLog: ok({}) },
+    logsApi: { ...actual.logsApi, getStats: ok({ totalLogs: 5, activeAlerts: 3 }), getLogs: ok({ logs: [], totalItems: 0, totalPages: 1 }), simulateLiveLog: ok({}), getChannels: ok([]) },
     serversApi: { ...actual.serversApi, getServers: ok([]) },
     transactionsApi: { ...actual.transactionsApi, getStats: ok({}) },
   };

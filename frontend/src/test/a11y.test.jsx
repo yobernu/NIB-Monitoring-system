@@ -24,6 +24,7 @@ vi.mock('../api/client', async (importOriginal) => {
       getLogs: ok({ logs: [log], currentPage: 0, totalPages: 1, totalItems: 1 }),
       getStats: ok({ totalLogs: 1, infoCount: 0, warnCount: 0, errorCount: 1, criticalCount: 0, activeAlerts: 1 }),
       getTimeseries: ok(series), simulateLiveLog: ok({}), uploadLogFile: ok({}), unmask: ok({}),
+      getChannels: ok(['SUPERAPP', 'USSD']),
     },
     serversApi: {
       getServers: ok([{ name: 'nib-superapp-srv01', displayName: 'SuperApp', ipAddress: '10.10.10.21', status: 'ONLINE', logFormat: 'PIPE_DELIMITED', totalLogCount: 1, errorLogCount: 1 }]),
@@ -54,6 +55,15 @@ vi.mock('../api/client', async (importOriginal) => {
       getStatus: ok({ watcher: { lastScanAt: '2026-11-25T08:00:00Z' }, workers: { total: 3, busy: 0, available: true },
         disks: [{ name: 'incoming', freeBytes: 1e10, low: false }], unrouted: { waitingFiles: 0, rejected24h: 0 },
         nodes: [{ name: 'nib-superapp-srv01', waitingFiles: 0, queued: 0, running: 0, retrying: 0, completed24h: 1, failed24h: 1, rejected24h: 0, duplicates24h: 0, silent: false }] }),
+    },
+    settingsApi: {
+      getSettings: ok({ total: 2, groups: [{ id: 'ALERT_RULES', label: 'Alert rules', description: 'Thresholds for the scheduled rules.',
+        settings: [
+          { key: 'alerts.rules.burst-threshold', label: 'Error burst threshold', description: 'Errors per node before an alert.',
+            type: 'INTEGER', value: '5', defaultValue: '5', min: 1, max: 10000, unit: 'entries', updatedAt: null, updatedBy: null },
+          { key: 'alerts.rules.enabled', label: 'Evaluate alert rules', description: 'Run the scheduled rules.',
+            type: 'BOOLEAN', value: 'true', defaultValue: 'true', min: null, max: null, unit: null, updatedAt: null, updatedBy: null }] }] }),
+      updateSettings: ok({}), resetSettings: ok({}),
     },
     adminApi: { getRetention: ok({ enabled: true, logsDays: 180, tracesDays: 180, alertsDays: 365, archiveDays: 30, schedule: '0 30 2 * * *', neverPurged: ['pii_audit_logs'], archivesNeverPurged: ['failed/'], lastRun: null }), runRetention: ok({}) },
     chatApi: { query: ok({ reply: '' }) },
@@ -95,6 +105,7 @@ describe('accessibility (axe-core)', () => {
     ['/users', '@emeliya'],
     ['/audit', 'Dispute CR-1'],
     ['/retention', 'Last purge'],
+    ['/settings', 'Error burst threshold'],
   ])('%s', async (path, text) => {
     visit(path, PERSONAS.admin);
     expect((await screen.findAllByText(text, {}, { timeout: 4000 })).length).toBeGreaterThan(0);

@@ -8,7 +8,7 @@ import { renderWithProviders, PERSONAS } from '../test/utils';
 
 vi.mock('../api/client', async (importOriginal) => ({
   ...(await importOriginal()),
-  logsApi: { getLogs: vi.fn(), unmask: vi.fn() },
+  logsApi: { getLogs: vi.fn(), unmask: vi.fn(), getChannels: vi.fn().mockResolvedValue({ data: [] }) },
 }));
 
 const workspace = { openTrace: vi.fn(), viewCorrelatedLogs: vi.fn(), openChat: vi.fn(), openChangePassword: vi.fn() };

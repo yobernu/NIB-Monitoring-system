@@ -6,6 +6,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -34,6 +35,22 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Long>, JpaSp
 
     @Query("SELECT COUNT(l) FROM LogEntry l WHERE l.timestamp >= :since")
     long countSince(@Param("since") LocalDateTime since);
+
+    /**
+     * Gives every stored line of one transaction the channel of its first hop. Needed when a hop that arrives
+     * later turns out to be earlier than the ones already stored, which moves the transaction's entry point.
+     * Served by idx_log_tx_id.
+     */
+    // Not clearAutomatically: only rows from earlier chunks can be stale here (the entries of this chunk are
+    // flushed first and already hold the new value), and clearing would detach everything the caller still holds.
+    @Modifying(flushAutomatically = true)
+    @Query("UPDATE LogEntry l SET l.channel = :channel WHERE l.transactionId = :transactionId "
+        + "AND (l.channel IS NULL OR l.channel <> :channel)")
+    int applyChannelToTransaction(@Param("transactionId") String transactionId, @Param("channel") String channel);
+
+    /** The channels that appear in stored entries, for the Logs filter. Served by idx_log_channel_ts (V6). */
+    @Query("SELECT DISTINCT l.channel FROM LogEntry l WHERE l.channel IS NOT NULL ORDER BY l.channel")
+    List<String> findDistinctChannels();
 
     @Query("SELECT l.serverName, COUNT(l) FROM LogEntry l GROUP BY l.serverName")
     List<Object[]> countLogsGroupedByServer();

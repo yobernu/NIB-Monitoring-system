@@ -39,7 +39,7 @@ class ExportAuditAndAssistantTest extends AbstractIntegrationTest {
         assertEquals("2", r.getResponse().getHeader("X-Export-Rows"));
 
         String body = csv(r);
-        assertTrue(body.startsWith("﻿Timestamp,Level,Source,Service,Transaction ID,Customer Info (PII),Status,Message\r\n"));
+        assertTrue(body.startsWith("﻿Timestamp,Level,Source,Service,Channel,Transaction ID,Customer Info (PII),Status,Message\r\n"));
         assertFalse(body.contains("700012345678") || body.contains("+251911223344") || body.contains("700023456789"), "PII leaked: " + body);
         assertTrue(body.contains("\"Acc: 7000****5678 / Ph: +2519****3344\""));
         assertTrue(body.contains("\"Transfer, \"\"quoted\"\" ok\""), "RFC 4180 quoting");

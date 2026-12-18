@@ -219,9 +219,12 @@ public class DataInitializer implements CommandLineRunner {
             "CORE_BANKING", "STRUCTURED_TEXT", "Primary core banking ledger, account balances, and real-time transaction settlements");
         createNodeIfMissing("nib-ethswitch-gw01", "Nib EthSwitch IPS Gateway", "10.10.40.12", "PRODUCTION", "ONLINE",
             "PAYMENT_GATEWAY", "XML_BRACKETED", "National payment switch interoperability, P2P and instant interbank payments");
-        // Ingestion profiles of the RAD topology, applied only to nodes whose profile was never configured
+        // Ingestion profiles of the RAD topology, applied only to nodes whose profile was never configured.
+        // A channel is how a transaction reaches the bank, and every hop of a transaction is stored under the
+        // channel of its first hop, so only the nodes customers actually reach carry one. The ESB relays what the
+        // others start: giving it a channel would file transactions it merely mediated under "WSO2_ESB".
         seedProfile("nib-superapp-srv01", 1, false, "SUPERAPP", "*superapp*");
-        seedProfile("nib-wso2-esb01", 2, false, "WSO2_ESB", "*wso2*");
+        seedProfile("nib-wso2-esb01", 2, false, null, "*wso2*");
         seedProfile("nib-ethswitch-gw01", 3, true, "ETHSWITCH", "*ethswitch*");
         seedProfile("nib-t24-core01", 4, true, "T24_CORE", "*t24*");
     }
@@ -229,6 +232,7 @@ public class DataInitializer implements CommandLineRunner {
     private void seedProfile(String name, int order, boolean terminal, String channel, String patterns) {
         serverNodeRepository.findByName(name).ifPresent(node -> {
             if (node.getPipelineOrder() == null && node.getChannel() == null && node.getFileNamePatterns() == null) {
+                // (channel may be null: a node that only relays has none)
                 node.setPipelineOrder(order);
                 node.setTerminalHop(terminal);
                 node.setChannel(channel);
