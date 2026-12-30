@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { PlusCircle, RefreshCw, ShieldCheck, UserCheck, UserPlus, UserX, Users } from 'lucide-react';
+import { LockOpen, PlusCircle, RefreshCw, ShieldCheck, UserCheck, UserPlus, UserX, Users } from 'lucide-react';
 import { usersApi, rolesApi, getErrorMessage } from '../api/client';
 import { useToast } from './Toast';
 import { useAuth } from '../auth/AuthContext';
@@ -27,6 +27,8 @@ export default function UsersPage() {
   const [availablePermissions, setAvailablePermissions] = useState([]);
   const [loading, setLoading] = useState(false);
   const [statusLoadingId, setStatusLoadingId] = useState(null);
+  const [unlockLoadingId, setUnlockLoadingId] = useState(null);
+  const [clearingLockouts, setClearingLockouts] = useState(false);
   const [loadError, setLoadError] = useState(null);
   // { type: 'createUser' | 'createRole' | 'assignRoles' | 'profile' | 'deleteUser' | 'resetPassword' | 'editRole' | 'deleteRole', target? }
   const [dialog, setDialog] = useState(null);
@@ -67,11 +69,44 @@ export default function UsersPage() {
     }
   };
 
+  /** Clears one account's sign-in lockout. The password is untouched, so the colleague keeps the one they know. */
+  const handleUnlock = async (user) => {
+    setUnlockLoadingId(user.id);
+    try {
+      await usersApi.unlockUser(user.id);
+      toast.success(`@${user.username} can sign in again.`);
+      await loadData();
+    } catch (err) {
+      toast.error('Failed to unlock the account: ' + getErrorMessage(err));
+    } finally {
+      setUnlockLoadingId(null);
+    }
+  };
+
+  /**
+   * Clears every lockout, accounts and client addresses alike. An address throttled for password spraying cannot
+   * be released any other way, and while it is throttled nobody on it can sign in to try.
+   */
+  const handleClearLockouts = async () => {
+    setClearingLockouts(true);
+    try {
+      const res = await usersApi.clearLockouts();
+      const cleared = res?.data?.cleared ?? 0;
+      toast.success(cleared ? `${cleared} lockout${cleared === 1 ? '' : 's'} cleared.` : 'There were no lockouts to clear.');
+      await loadData();
+    } catch (err) {
+      toast.error('Failed to clear the lockouts: ' + getErrorMessage(err));
+    } finally {
+      setClearingLockouts(false);
+    }
+  };
+
   const open = (type, target = null) => setDialog({ type, target });
   const closeDialog = () => setDialog(null);
   const is = (type) => dialog?.type === type;
 
   const activeCount = users.filter((u) => u.enabled).length;
+  const lockedCount = users.filter((u) => u.locked).length;
   const isSelf = (u) => Boolean(currentUser?.username) && u.username === currentUser.username;
   const usersWithRole = (roleName) => users.filter((u) => (u.roles || []).includes(roleName)).length;
 
@@ -82,6 +117,15 @@ export default function UsersPage() {
         actions={
           <>
             <IconButton icon={RefreshCw} label="Refresh users" variant="secondary" onClick={loadData} />
+            <Button
+              variant="secondary"
+              icon={LockOpen}
+              loading={clearingLockouts}
+              onClick={handleClearLockouts}
+              title="Clears every sign-in lockout, including a throttled client address that no per-account unlock can release"
+            >
+              Clear lockouts
+            </Button>
             <Button
               variant="secondary"
               icon={PlusCircle}
@@ -101,7 +145,10 @@ export default function UsersPage() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard label="Total accounts" value={users.length} icon={Users} tone="primary" />
         <StatCard label="Active" value={activeCount} icon={UserCheck} tone="success" />
-        <StatCard label="Disabled" value={users.length - activeCount} icon={UserX} tone="danger" />
+        <StatCard label={lockedCount ? 'Locked out' : 'Disabled'}
+                  value={lockedCount || users.length - activeCount}
+                  icon={lockedCount ? LockOpen : UserX}
+                  tone="danger" />
         <StatCard label="Roles" value={availableRoles.length} icon={ShieldCheck} tone="accent" />
       </div>
 
@@ -138,6 +185,8 @@ export default function UsersPage() {
               onEditProfile={(u) => open('profile', u)}
               onEditRoles={(u) => open('assignRoles', u)}
               onResetPassword={(u) => open('resetPassword', u)}
+              onUnlock={handleUnlock}
+              unlockLoadingId={unlockLoadingId}
               onDelete={(u) => open('deleteUser', u)}
             />
           </div>

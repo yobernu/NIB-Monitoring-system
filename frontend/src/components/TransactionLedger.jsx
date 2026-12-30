@@ -188,7 +188,7 @@ export default function TransactionLedger({ onSelectTx, onViewLogs }) {
                 aria-label="Search transactions"
                 size="sm"
                 className="flex-1 min-w-0"
-                placeholder="Search by Transaction ID, Account, Debtor, Bank, or Remarks..."
+                placeholder="Transaction ID, IPS message id, account or phone — any part..."
                 value={search}
                 maxLength={200}
                 onChange={(e) => setSearch(e.target.value)}

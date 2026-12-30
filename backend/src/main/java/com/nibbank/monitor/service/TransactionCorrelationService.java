@@ -5,6 +5,7 @@ import com.nibbank.monitor.entity.LogLevel;
 import com.nibbank.monitor.entity.ServerNode;
 import com.nibbank.monitor.entity.TransactionHop;
 import com.nibbank.monitor.entity.TransactionTrace;
+import com.nibbank.monitor.repository.LogEntryRepository;
 import com.nibbank.monitor.repository.ServerNodeRepository;
 import com.nibbank.monitor.repository.TransactionTraceRepository;
 import org.springframework.stereotype.Service;
@@ -14,6 +15,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -27,7 +29,9 @@ import java.util.function.ToIntFunction;
  * <ul>
  *   <li>One hop per (node, service); a hop spans its first to its last entry.</li>
  *   <li>Hops are ranked chronologically by their first entry; the node profile's pipeline order only breaks ties.</li>
- *   <li>The trace's channel is the channel of its earliest entry (from the node profile).</li>
+ *   <li>The trace's channel is the channel of its earliest entry, and every entry of the transaction is then
+ *       stamped with it: a channel says how the transaction reached the bank, so all four nodes that handle one
+ *       transfer report the same channel rather than each reporting itself (issue #3).</li>
  *   <li>Response codes and reject reasons are kept on hops and trace; the status is re-derived from all stored
  *       evidence after every chunk ({@link TraceStatusEvaluator}), so it does not depend on arrival order.</li>
  *   <li>{@code updatedAt} records the arrival time of the latest evidence (used by {@link TraceTimeoutService}).</li>
@@ -38,13 +42,16 @@ public class TransactionCorrelationService {
 
     private final TransactionTraceRepository traceRepository;
     private final ServerNodeRepository serverNodeRepository;
+    private final LogEntryRepository logEntryRepository;
     private final Clock clock;
 
     public TransactionCorrelationService(TransactionTraceRepository traceRepository,
                                          ServerNodeRepository serverNodeRepository,
+                                         LogEntryRepository logEntryRepository,
                                          Clock clock) {
         this.traceRepository = traceRepository;
         this.serverNodeRepository = serverNodeRepository;
+        this.logEntryRepository = logEntryRepository;
         this.clock = clock;
     }
 
@@ -91,6 +98,10 @@ public class TransactionCorrelationService {
         for (TransactionTrace t : traceRepository.findAllWithHopsByTransactionIdIn(ids)) {
             traces.put(t.getTransactionId(), t);
         }
+        // The channel each trace had before this chunk, so we can tell when a late-arriving earlier hop moves the
+        // entry point and the rows already stored for that transaction have to be re-stamped.
+        Map<String, String> channelBefore = new HashMap<>();
+        traces.values().forEach(t -> channelBefore.put(t.getTransactionId(), t.getChannel()));
         Set<TransactionTrace> touched = new LinkedHashSet<>();
         for (LogEntry e : transactional) {
             TransactionTrace trace = traces.computeIfAbsent(e.getTransactionId(),
@@ -108,6 +119,37 @@ public class TransactionCorrelationService {
             trace.setFailureReason(TraceStatusEvaluator.FAILED.equals(status)
                 ? clip(TraceStatusEvaluator.failureReason(trace), 500) : null);
             trace.setUpdatedAt(now);
+        }
+        applyChannelToEntries(transactional, touched, channelBefore);
+    }
+
+    /**
+     * Gives every entry of a transaction the channel of its first hop.
+     * <p>
+     * The entries of this chunk are managed, so setting the field is enough. Rows stored by an earlier chunk are
+     * only wrong when the entry point has just moved — a hop arrived that is earlier than everything seen so far —
+     * and only then is the (indexed) bulk update worth running. A trace created in this chunk has no earlier rows.
+     */
+    private void applyChannelToEntries(List<LogEntry> transactional, Set<TransactionTrace> touched,
+                                       Map<String, String> channelBefore) {
+        Map<String, String> channelOf = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (TransactionTrace trace : touched) {
+            if (trace.getChannel() != null) {
+                channelOf.put(trace.getTransactionId(), trace.getChannel());
+            }
+        }
+        for (LogEntry e : transactional) {
+            String channel = channelOf.get(e.getTransactionId());
+            if (channel != null && !channel.equals(e.getChannel())) {
+                e.setChannel(channel);
+            }
+        }
+        for (TransactionTrace trace : touched) {
+            String channel = trace.getChannel();
+            String before = channelBefore.get(trace.getTransactionId());
+            if (channel != null && before != null && !channel.equals(before)) {
+                logEntryRepository.applyChannelToTransaction(trace.getTransactionId(), channel);
+            }
         }
     }
 

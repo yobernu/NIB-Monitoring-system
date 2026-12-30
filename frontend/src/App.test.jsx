@@ -21,6 +21,7 @@ vi.mock('./api/client', async (importOriginal) => {
         currentPage: 0, totalPages: 1, totalItems: 1,
       }),
       getStats: ok({ totalLogs: 1, activeAlerts: 3 }),
+      getChannels: ok(['SUPERAPP', 'USSD']),
       getTimeseries: ok(series),
       simulateLiveLog: ok({}),
       uploadLogFile: ok({}),

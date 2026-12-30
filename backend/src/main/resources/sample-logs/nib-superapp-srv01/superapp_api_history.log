@@ -1,0 +1,10 @@
+2026-09-24 07:30:00.000 | INFO | nib-superapp-srv01 | HealthCheckService | Nightly restart completed - Memory: 21% utilized | Status: 200
+2026-09-24 22:05:14.880 | WARN | nib-superapp-srv01 | SessionRegistry | 312 customer sessions expired in one sweep; token cache rebuilt
+2026-09-25 09:12:00.100 | INFO | nib-superapp-srv01 | TransferService | TX-NIB-09001 | +251911445566 | 700023456789 | 1200.00 | Customer initiated interbank transfer to 700098111222
+2026-09-25 14:40:00.100 | INFO | nib-superapp-srv01 | UssdGatewayService | TX-NIB-09002 | +251912334455 | 700034567890 | 300.00 | Wallet transfer requested over channel: USSD
+2026-09-26 06:02:41.300 | WARN | nib-superapp-srv01 | RateLimiter | Rate limit threshold reached for subnet 196.188.44.0/24
+2026-09-27 16:22:00.100 | INFO | nib-superapp-srv01 | BillPaymentService | TX-NIB-09004 | +251914667788 | 700067890123 | 4500.00 | Electricity bill payment requested, channel=INTERNET_BANKING
+2026-09-27 16:22:01.900 | ERROR | nib-superapp-srv01 | BillPaymentService | TX-NIB-09004 | +251914667788 | 700067890123 | 4500.00 | Bill payment declined by core banking | com.nibbank.payments.DeclinedException: Insufficient available balance
+2026-09-29 08:48:00.100 | INFO | nib-superapp-srv01 | AgentDepositService | TX-NIB-09005 | +251915778899 | 700078901234 | 2000.00 | Cash deposit captured at agent AG-0471, channel=AGENT_BANKING
+2026-09-30 17:33:00.100 | INFO | nib-superapp-srv01 | InstantPaymentService | TX-NIB-09006 | +251916889900 | 700089012345 | 9800.00 | Customer initiated EthSwitch instant transfer, channel=MOBILE_APP
+2026-09-30 17:33:06.700 | ERROR | nib-superapp-srv01 | InstantPaymentService | TX-NIB-09006 | +251916889900 | 700089012345 | 9800.00 | No confirmation from the national switch within 6s | DownstreamGatewayTimeoutException: EthSwitch gateway did not answer

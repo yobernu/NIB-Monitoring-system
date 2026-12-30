@@ -3,9 +3,9 @@ package com.nibbank.monitor.service;
 import com.nibbank.monitor.entity.AlertEvent;
 import com.nibbank.monitor.entity.AlertSeverity;
 import com.nibbank.monitor.repository.AlertEventRepository;
+import com.nibbank.monitor.settings.SettingKeys;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -24,20 +24,15 @@ public class AlertingService {
 
     private final AlertEventRepository alertEventRepository;
     private final Optional<JavaMailSender> mailSender;
-
-    @Value("${nib.alerts.email.enabled:false}")
-    private boolean emailEnabled;
-
-    @Value("${nib.alerts.email.from:alerts@nibbank.et}")
-    private String fromEmail;
-
-    @Value("${nib.alerts.email.to:operations@nibbank.et}")
-    private String toEmail;
+    /** Sender, recipients and the on/off switch are read per dispatch (settings page, group "Alert e-mail"). */
+    private final SettingsService settings;
 
     public AlertingService(AlertEventRepository alertEventRepository,
-                           Optional<JavaMailSender> mailSender) {
+                           Optional<JavaMailSender> mailSender,
+                           SettingsService settings) {
         this.alertEventRepository = alertEventRepository;
         this.mailSender = mailSender;
+        this.settings = settings;
     }
 
     public Page<AlertEvent> getPagedAlerts(AlertSeverity severity, Boolean acknowledged, String search, Pageable pageable) {
@@ -52,12 +47,14 @@ public class AlertingService {
         }
 
         if (search != null && !search.isBlank()) {
-            String pattern = "%" + search.trim().toLowerCase() + "%";
+            // Escaped: a % or _ an operator types is part of the text they are looking for, not a wildcard
+            String pattern = "%" + com.nibbank.monitor.persistence.LogSearch.escapeLike(
+                search.trim().toLowerCase(java.util.Locale.ROOT)) + "%";
             spec = spec.and((root, query, cb) -> cb.or(
-                cb.like(cb.lower(root.get("title")), pattern),
-                cb.like(cb.lower(root.get("description")), pattern),
-                cb.like(cb.lower(root.get("serverName")), pattern),
-                cb.like(cb.lower(root.get("serviceName")), pattern)
+                cb.like(cb.lower(root.get("title")), pattern, '\\'),
+                cb.like(cb.lower(root.get("description")), pattern, '\\'),
+                cb.like(cb.lower(root.get("serverName")), pattern, '\\'),
+                cb.like(cb.lower(root.get("serviceName")), pattern, '\\')
             ));
         }
 
@@ -92,7 +89,7 @@ public class AlertingService {
     }
 
     public boolean isEmailEnabled() {
-        return emailEnabled && mailSender.isPresent();
+        return settings.flag(SettingKeys.ALERT_EMAIL_ENABLED) && mailSender.isPresent();
     }
 
     /**
@@ -110,12 +107,14 @@ public class AlertingService {
             return new DispatchResult(false, "Email notifications are disabled on this deployment");
         }
 
+        String fromEmail = settings.text(SettingKeys.ALERT_EMAIL_FROM);
+        String toEmail = settings.text(SettingKeys.ALERT_EMAIL_TO);
         try {
             jakarta.mail.internet.MimeMessage message = mailSender.get().createMimeMessage();
             org.springframework.mail.javamail.MimeMessageHelper helper =
                 new org.springframework.mail.javamail.MimeMessageHelper(message, true, "UTF-8");
             helper.setFrom(fromEmail);
-            helper.setTo(toEmail);
+            helper.setTo(toEmail.split(","));
             helper.setSubject(subjectFor(alert));
             helper.setText(plainBody(alert), htmlBody(alert));
             mailSender.get().send(message);

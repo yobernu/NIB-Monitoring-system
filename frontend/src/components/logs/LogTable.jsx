@@ -1,16 +1,30 @@
 import React, { memo } from 'react';
 import { FileSearch, KeyRound } from 'lucide-react';
 import { EmptyState, IconButton, LevelBadge, Skeleton, Table, TBody, TD, TH, THead, TR, cx } from '../ui';
-import { ModeBadge, MaskedCustomer } from './LogBadges';
+import { ModeBadge, MaskedAccount, MaskedPhone } from './LogBadges';
 import { formatLogTime, hasMaskedPii } from './logFormat';
 
-const COLUMN_COUNT = 7;
+const COLUMN_COUNT = 9;
 
 /**
  * One log row. Memoised: polling replaces the page data every few seconds, and rows whose log object and
  * callbacks are unchanged are not re-rendered.
  */
 const LogRow = memo(function LogRow({ log, canUnmask, onOpen, onUnmask, onSelectTx }) {
+  const hasAccount = Boolean(log?.accountNumber || log?.creditorAccount);
+  const unmaskButton = canUnmask && hasMaskedPii(log) && (
+    <IconButton
+      icon={KeyRound}
+      size="sm"
+      variant="soft"
+      label="Unmask customer PII"
+      onClick={(e) => {
+        e.stopPropagation();
+        onUnmask(log);
+      }}
+    />
+  );
+
   return (
     <TR
       onClick={() => onOpen(log)}
@@ -21,6 +35,11 @@ const LogRow = memo(function LogRow({ log, canUnmask, onOpen, onUnmask, onSelect
       <TD className="whitespace-nowrap">
         <span className="block max-w-[11rem] truncate" title={log.serviceName}>{log.serviceName || '—'}</span>
         <span className="block font-mono text-xs text-muted">{log.serverName || '—'}</span>
+      </TD>
+      <TD className="hidden xl:table-cell whitespace-nowrap">
+        {log.channel
+          ? <span className="text-xs text-muted" title={log.channel}>{log.channel.replace(/_/g, ' ')}</span>
+          : <span className="text-muted">—</span>}
       </TD>
       <TD className="whitespace-nowrap">
         {log.transactionId ? (
@@ -41,19 +60,14 @@ const LogRow = memo(function LogRow({ log, canUnmask, onOpen, onUnmask, onSelect
       </TD>
       <TD>
         <div className="flex items-center gap-1.5">
-          <MaskedCustomer log={log} />
-          {canUnmask && hasMaskedPii(log) && (
-            <IconButton
-              icon={KeyRound}
-              size="sm"
-              variant="soft"
-              label="Unmask customer PII"
-              onClick={(e) => {
-                e.stopPropagation();
-                onUnmask(log);
-              }}
-            />
-          )}
+          <MaskedAccount log={log} />
+          {hasAccount && unmaskButton}
+        </div>
+      </TD>
+      <TD>
+        <div className="flex items-center gap-1.5">
+          <MaskedPhone log={log} />
+          {!hasAccount && unmaskButton}
         </div>
       </TD>
       <TD>
@@ -84,8 +98,10 @@ export default function LogTable({ logs, loading, canUnmask, onOpen, onUnmask, o
           <TH>Time</TH>
           <TH>Level</TH>
           <TH>Service / server</TH>
+          <TH className="hidden xl:table-cell">Channel</TH>
           <TH>Transaction</TH>
-          <TH>Customer</TH>
+          <TH>Account</TH>
+          <TH>Phone</TH>
           <TH>Message</TH>
           <TH className="hidden 2xl:table-cell">Mode</TH>
         </tr>

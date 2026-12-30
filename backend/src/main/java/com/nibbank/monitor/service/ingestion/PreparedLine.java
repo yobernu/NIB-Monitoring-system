@@ -81,7 +81,11 @@ public final class PreparedLine {
         e.setRemarks(clip(p.getRemarks(), 255));
         e.setAmount(p.getAmount());
         e.setCurrency(clip(p.getCurrency(), 10));
-        e.setChannel(clip(node.channel() != null ? node.channel() : p.getChannel(), 50));
+        // A channel says how a transaction reached the bank, so only a line that belongs to one can carry it. This
+        // is the candidate: correlation then gives every line of the transaction the channel of its first hop.
+        // A channel written into the line beats the node's, which is only a default for everything it delivers.
+        boolean hasTransaction = p.getTransactionId() != null && !p.getTransactionId().isBlank();
+        e.setChannel(hasTransaction ? clip(p.getChannel() != null ? p.getChannel() : node.channel(), 50) : null);
         e.setResponseCode(clip(p.getResponseCode(), 20));
         e.setHopSequence(p.getHopSequence());
         e.setIsOnline(isOnline);

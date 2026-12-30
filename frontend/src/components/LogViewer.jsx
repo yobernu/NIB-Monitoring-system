@@ -1,5 +1,6 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Download } from 'lucide-react';
+import { logsApi } from '../api/client';
 import { useToast } from './Toast';
 import { useAuth } from '../auth/AuthContext';
 import { PERMISSIONS } from '../auth/permissions';
@@ -45,6 +46,36 @@ export default function LogViewer({
   const { exporting, exportCsv } = useLogExport(filters, toast);
 
   const safeLogs = Array.isArray(logs) ? logs : [];
+
+  // The channels on offer change only when a node is reconfigured or a new one appears in the data, so this is
+  // read once. If that call fails, the nodes the page already holds still carry their configured channels, so
+  // the filter stays usable instead of disappearing.
+  const [reportedChannels, setReportedChannels] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    logsApi
+      .getChannels()
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.data)) setReportedChannels(res.data);
+      })
+      .catch(() => {
+        if (!cancelled) setReportedChannels(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const currentChannel = filters?.channel || 'ALL';
+  const channels = useMemo(() => {
+    const known = new Set(reportedChannels || []);
+    for (const server of Array.isArray(servers) ? servers : []) {
+      if (server?.channel) known.add(server.channel);
+    }
+    // Keep a channel that is being filtered on, even if it is no longer configured anywhere
+    if (currentChannel !== 'ALL') known.add(currentChannel);
+    return Array.from(known).sort();
+  }, [reportedChannels, servers, currentChannel]);
   const currentServer = filters?.serverName || 'ALL';
   const serverNames = useMemo(
     () =>
@@ -69,7 +100,7 @@ export default function LogViewer({
 
   return (
     <div className="space-y-4">
-      <LogFilters filters={filters || {}} serverNames={serverNames} onFilterChange={onFilterChange} />
+      <LogFilters filters={filters || {}} serverNames={serverNames} channels={channels} onFilterChange={onFilterChange} />
 
       <Card padded={false} className="overflow-hidden">
         <div className="px-5 pt-5">

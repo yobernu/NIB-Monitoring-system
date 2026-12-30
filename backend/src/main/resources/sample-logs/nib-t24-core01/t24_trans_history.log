@@ -1,0 +1,7 @@
+2026-09-24 07:33:00.000 [INFO] nib-t24-core01 HikariCP: Database connection pool healthy: 44 active, 16 idle
+2026-09-25 09:12:00.550 [INFO] nib-t24-core01 T24PostingService: TX-NIB-09001 Account 700023456789 debited 1200.00 ETB ledger updated successfully
+2026-09-25 14:40:00.400 [INFO] nib-t24-core01 T24PostingService: TX-NIB-09002 Account 700034567890 debited 300.00 ETB wallet transfer settled
+2026-09-26 11:05:00.400 [INFO] nib-t24-core01 T24PostingService: TX-NIB-09003 Account 700056789012 debited 1500.00 ETB ATM cash withdrawal settled
+2026-09-27 16:22:01.450 [ERROR] nib-t24-core01 T24PostingService: TX-NIB-09004 Account 700067890123 debit 4500.00 ETB rejected: Insufficient available balance (Available: 318.75 ETB)
+2026-09-28 02:10:00.000 [WARN] nib-t24-core01 T24BatchService: End-of-day batch finished in 94 minutes, above the 60 minute target
+2026-09-29 08:48:00.400 [INFO] nib-t24-core01 T24PostingService: TX-NIB-09005 Account 700078901234 credited 2000.00 ETB agent cash deposit settled

@@ -13,18 +13,20 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Turns the Logs search box into an index-friendly predicate (Phase 3: no more {@code LIKE '%x%'} scans
- * over every column).
+ * Turns the Logs search box into case-insensitive search predicates supporting prefix, infix, and suffix matching:
  * <ul>
- *   <li><b>TEXT</b>: words of 3+ characters become a full-text boolean query {@code +word*} over the
- *       message and service name (MySQL FULLTEXT index). Input without such a word (e.g. "ab" or "%")
- *       falls back to an escaped substring match.</li>
- *   <li><b>TRANSACTION</b>: transaction-ID prefix ({@code LIKE 'x%'} uses the transaction index).</li>
- *   <li><b>CUSTOMER</b>: exact account number or phone (common phone spellings are normalised).</li>
- *   <li><b>AUTO</b> (default): a single token containing a digit is treated as an identifier
- *       (transaction prefix or exact account/phone); anything else is TEXT.</li>
+ *   <li><b>TEXT</b>: whitespace-separated tokens are matched as substrings ({@code LIKE '%token%'}) across
+ *       the message, service name and server name; every token must match, in any order. Also computes a boolean
+ *       full-text query string for callers such as the assistant. {@code FULL_TEXT} and {@code SUBSTRING} name the
+ *       same search; they differ only in whether that query string could be derived.</li>
+ *   <li><b>TRANSACTION</b>: transaction-ID or IPS message-ID substring ({@code LIKE '%x%'}: prefix, middle or suffix).</li>
+ *   <li><b>CUSTOMER</b>: customer account, creditor account, or phone number substring ({@code LIKE '%x%'}),
+ *       with Ethiopian mobile spelling normalisation (both full and partial local/international prefixes).</li>
+ *   <li><b>AUTO</b> (default): a single token containing a digit (or a formatted phone/account number) is matched
+ *       against transaction ID, IPS message ID, customer accounts, phone number, message, service name and server
+ *       name; anything else is TEXT.</li>
  * </ul>
- * Comparisons follow the column collation (case-insensitive on MySQL utf8mb4_0900_ai_ci).
+ * Comparisons are explicitly lowercased so behaviour is identical on MySQL and H2.
  */
 public final class LogSearch {
 
@@ -45,22 +47,38 @@ public final class LogSearch {
 
     public enum Mode { FULL_TEXT, SUBSTRING, IDENTIFIER, TRANSACTION, CUSTOMER }
 
-    /** What will be searched; {@code customerValues} are exact account/phone candidates. */
+    /** What will be searched; {@code customerValues} are account/phone candidates. */
     public record Plan(Mode mode, String term, String booleanQuery, List<String> customerValues) {
 
-        /** True when the search compares customer identifiers (looked up against PII columns). */
+        /**
+         * True when the search could reach a customer identifier, so the caller must record a PII look-up.
+         * <p>
+         * That is not only the modes that query the account and phone columns. Since text search matches any part
+         * of the message, and messages carry account numbers, a digit fragment typed into the message box finds
+         * customers just as surely as the customer box does — {@code 3555} matches {@code 700099883555}. Any run of
+         * four or more digits therefore counts, whatever the scope. Recording a few searches that turned out to be
+         * error codes is the cheaper mistake.
+         */
         public boolean touchesCustomerData() {
-            return mode == Mode.CUSTOMER || (mode == Mode.IDENTIFIER && term.replaceAll("\\D", "").length() >= 9);
+            return mode == Mode.CUSTOMER
+                || (mode == Mode.IDENTIFIER && term.replaceAll("\\D", "").length() >= 9)
+                || DIGIT_RUN.matcher(term).find();
         }
     }
 
-    /** InnoDB indexes words of at least innodb_ft_min_token_size (default 3) characters. */
+    /** Minimum word length for boolean full-text token extraction (used by ChatbotService). */
     static final int MIN_WORD_LENGTH = 3;
     static final int MAX_WORDS = 8;
     private static final Pattern WORD_SPLIT = Pattern.compile("[^\\p{L}\\p{N}_]+");
     private static final Pattern WHITESPACE = Pattern.compile("\\s");
+    /** Four digits in a row: short enough to be the tail of an account number a search could be probing for. */
+    private static final Pattern DIGIT_RUN = Pattern.compile("\\d{4}");
+    private static final Pattern WHITESPACE_SPLIT = Pattern.compile("\\s+");
+    private static final Pattern PHONE_OR_ACCOUNT_CHARS = Pattern.compile("[\\d\\s()+\\-.]+");
     private static final Pattern ET_MOBILE_LOCAL = Pattern.compile("0([79]\\d{8})");
     private static final Pattern ET_MOBILE_INTL = Pattern.compile("\\+?251([79]\\d{8})");
+    private static final Pattern ET_MOBILE_LOCAL_PREFIX = Pattern.compile("0([79]\\d+)");
+    private static final Pattern ET_MOBILE_INTL_PREFIX = Pattern.compile("\\+?251([79]\\d+)");
 
     private LogSearch() {
     }
@@ -71,10 +89,17 @@ public final class LogSearch {
             case TRANSACTION -> new Plan(Mode.TRANSACTION, term, null, List.of());
             case CUSTOMER -> new Plan(Mode.CUSTOMER, term, null, customerVariants(term));
             case TEXT -> text(term);
-            case AUTO -> !WHITESPACE.matcher(term).find() && term.chars().anyMatch(Character::isDigit)
+            case AUTO -> isAutoIdentifier(term)
                 ? new Plan(Mode.IDENTIFIER, term, null, customerVariants(term))
                 : text(term);
         };
+    }
+
+    private static boolean isAutoIdentifier(String term) {
+        if (!term.chars().anyMatch(Character::isDigit)) {
+            return false;
+        }
+        return !WHITESPACE.matcher(term).find() || PHONE_OR_ACCOUNT_CHARS.matcher(term).matches();
     }
 
     private static Plan text(String term) {
@@ -97,12 +122,14 @@ public final class LogSearch {
         return new Plan(Mode.FULL_TEXT, term, q.toString(), List.of());
     }
 
-    /** The term itself plus the other common spellings of an Ethiopian mobile number. */
+    /** The term itself plus equivalent local/international Ethiopian mobile spellings (full or prefix). */
     public static List<String> customerVariants(String term) {
         Set<String> values = new LinkedHashSet<>();
         values.add(term);
         String compact = term.replaceAll("[\\s()\\-.]", "");
-        values.add(compact);
+        if (!compact.isEmpty()) {
+            values.add(compact);
+        }
         var local = ET_MOBILE_LOCAL.matcher(compact);
         var intl = ET_MOBILE_INTL.matcher(compact);
         String subscriber = local.matches() ? local.group(1) : intl.matches() ? intl.group(1) : null;
@@ -110,37 +137,93 @@ public final class LogSearch {
             values.add("+251" + subscriber);
             values.add("251" + subscriber);
             values.add("0" + subscriber);
+            return new ArrayList<>(values);
+        }
+        var localPrefix = ET_MOBILE_LOCAL_PREFIX.matcher(compact);
+        if (localPrefix.matches()) {
+            String sub = localPrefix.group(1);
+            values.add("+251" + sub);
+            values.add("251" + sub);
+            return new ArrayList<>(values);
+        }
+        var intlPrefix = ET_MOBILE_INTL_PREFIX.matcher(compact);
+        if (intlPrefix.matches()) {
+            String sub = intlPrefix.group(1);
+            values.add("+251" + sub);
+            values.add("251" + sub);
+            values.add("0" + sub);
         }
         return new ArrayList<>(values);
     }
 
     public static Specification<LogEntry> toSpecification(Plan plan) {
         return (root, query, cb) -> {
-            String escaped = escapeLike(plan.term());
+            String lowerTerm = plan.term().toLowerCase(Locale.ROOT);
+            String anyPattern = "%" + escapeLike(lowerTerm) + "%";
             return switch (plan.mode()) {
-                case FULL_TEXT -> cb.greaterThan(
-                    cb.function(FullTextFunctionContributor.FUNCTION, Double.class,
-                        root.get("message"), root.get("serviceName"), cb.literal(plan.booleanQuery())),
-                    0d);
-                case SUBSTRING -> {
-                    String pattern = "%" + escapeLike(plan.term().toLowerCase(Locale.ROOT)) + "%";
-                    yield cb.or(
-                        cb.like(cb.lower(root.get("message")), pattern, '\\'),
-                        cb.like(cb.lower(root.get("serviceName")), pattern, '\\'));
-                }
-                case TRANSACTION -> cb.like(root.get("transactionId"), escaped + "%", '\\');
-                case CUSTOMER -> cb.or(
-                    root.get("accountNumber").in(plan.customerValues()),
-                    root.get("phoneNumber").in(plan.customerValues()));
+                // Both text modes behave the same way: every word must appear somewhere, in any order. They differ
+                // only in whether a boolean full-text query was derived for the assistant.
+                case FULL_TEXT, SUBSTRING -> textPredicate(root, cb, lowerTerm, anyPattern);
+                case TRANSACTION -> cb.or(
+                    cb.like(cb.lower(root.get("transactionId")), anyPattern, '\\'),
+                    cb.like(cb.lower(root.get("ipsMessageId")), anyPattern, '\\'));
+                case CUSTOMER -> customerLikePredicate(root, cb, plan.customerValues());
                 case IDENTIFIER -> {
                     List<Predicate> any = new ArrayList<>();
-                    any.add(cb.like(root.get("transactionId"), escaped + "%", '\\'));
-                    any.add(root.get("accountNumber").in(plan.customerValues()));
-                    any.add(root.get("phoneNumber").in(plan.customerValues()));
+                    any.add(cb.like(cb.lower(root.get("transactionId")), anyPattern, '\\'));
+                    any.add(cb.like(cb.lower(root.get("ipsMessageId")), anyPattern, '\\'));
+                    any.add(customerLikePredicate(root, cb, plan.customerValues()));
+                    any.add(textPredicate(root, cb, lowerTerm, anyPattern));
                     yield cb.or(any.toArray(Predicate[]::new));
                 }
             };
         };
+    }
+
+    /** Every whitespace-separated word must match part of the message, the service name or the server name. */
+    private static Predicate textPredicate(jakarta.persistence.criteria.Root<LogEntry> root,
+                                           jakarta.persistence.criteria.CriteriaBuilder cb,
+                                           String lowerTerm, String anyPattern) {
+        List<Predicate> perToken = new ArrayList<>();
+        for (String token : splitSearchTokens(lowerTerm)) {
+            String p = "%" + escapeLike(token) + "%";
+            perToken.add(anyTextColumn(root, cb, p));
+        }
+        return perToken.isEmpty() ? anyTextColumn(root, cb, anyPattern) : cb.and(perToken.toArray(Predicate[]::new));
+    }
+
+    private static Predicate anyTextColumn(jakarta.persistence.criteria.Root<LogEntry> root,
+                                           jakarta.persistence.criteria.CriteriaBuilder cb, String pattern) {
+        return cb.or(
+            cb.like(cb.lower(root.get("message")), pattern, '\\'),
+            cb.like(cb.lower(root.get("serviceName")), pattern, '\\'),
+            cb.like(cb.lower(root.get("serverName")), pattern, '\\'));
+    }
+
+    private static Predicate customerLikePredicate(jakarta.persistence.criteria.Root<LogEntry> root,
+                                                   jakarta.persistence.criteria.CriteriaBuilder cb,
+                                                   List<String> candidates) {
+        List<Predicate> any = new ArrayList<>();
+        for (String candidate : candidates) {
+            if (candidate == null || candidate.isEmpty()) {
+                continue;
+            }
+            String p = "%" + escapeLike(candidate.toLowerCase(Locale.ROOT)) + "%";
+            any.add(cb.like(cb.lower(root.get("accountNumber")), p, '\\'));
+            any.add(cb.like(cb.lower(root.get("creditorAccount")), p, '\\'));
+            any.add(cb.like(cb.lower(root.get("phoneNumber")), p, '\\'));
+        }
+        return any.isEmpty() ? cb.disjunction() : cb.or(any.toArray(Predicate[]::new));
+    }
+
+    private static List<String> splitSearchTokens(String lowerTerm) {
+        List<String> tokens = new ArrayList<>();
+        for (String raw : WHITESPACE_SPLIT.split(lowerTerm)) {
+            if (!raw.isEmpty() && tokens.size() < MAX_WORDS) {
+                tokens.add(raw);
+            }
+        }
+        return tokens;
     }
 
     public static String escapeLike(String value) {

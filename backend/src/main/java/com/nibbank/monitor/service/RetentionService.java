@@ -5,9 +5,8 @@ import com.nibbank.monitor.exception.ApiException;
 import com.nibbank.monitor.repository.IngestionJobRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
+import com.nibbank.monitor.settings.SettingKeys;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -19,10 +18,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
- * Data retention (Phase 3). Opt-in ({@code nib.retention.enabled}); runs nightly and on demand by an admin.
+ * Data retention (Phase 3). Opt-in (settings page, group "Data retention"); runs on the configured schedule
+ * ({@link com.nibbank.monitor.config.RetentionScheduleConfig}) and on demand by an admin.
  * <ul>
  *   <li>log lines older than {@code logs-days};</li>
  *   <li>transaction traces (with their hops) that started more than {@code traces-days} ago;</li>
@@ -42,6 +43,23 @@ public class RetentionService {
 
     public record Settings(boolean enabled, int logsDays, int tracesDays, int alertsDays, int batchSize, String cron,
                            int archiveDays) {
+
+        static Settings from(SettingsService s) {
+            return new Settings(
+                s.flag(SettingKeys.RETENTION_ENABLED),
+                s.integer(SettingKeys.RETENTION_LOGS_DAYS),
+                s.integer(SettingKeys.RETENTION_TRACES_DAYS),
+                s.integer(SettingKeys.RETENTION_ALERTS_DAYS),
+                s.integer(SettingKeys.RETENTION_BATCH_SIZE),
+                s.text(SettingKeys.RETENTION_CRON),
+                s.integer(SettingKeys.RETENTION_ARCHIVE_DAYS));
+        }
+
+        /** The periods the purge actually uses: a batch size out of range would make it crawl or lock too long. */
+        Settings clamped() {
+            return new Settings(enabled, Math.max(1, logsDays), Math.max(1, tracesDays), Math.max(1, alertsDays),
+                Math.max(100, Math.min(batchSize, 50_000)), cron, Math.max(1, archiveDays));
+        }
     }
 
     public record Run(LocalDateTime startedAt, LocalDateTime finishedAt, String triggeredBy,
@@ -52,7 +70,8 @@ public class RetentionService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final IngestionJobRepository jobRepository;
-    private final Settings settings;
+    /** Re-read at the start of every purge, so a change on the settings page applies to the next one. */
+    private final Supplier<Settings> settingsSource;
     private final Clock clock;
     private final com.nibbank.monitor.service.watcher.WatchFolders folders;
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -60,44 +79,41 @@ public class RetentionService {
 
     @org.springframework.beans.factory.annotation.Autowired
     public RetentionService(JdbcTemplate jdbc, TransactionTemplate tx, IngestionJobRepository jobRepository,
-                            @Value("${nib.retention.enabled:false}") boolean enabled,
-                            @Value("${nib.retention.logs-days:180}") int logsDays,
-                            @Value("${nib.retention.traces-days:180}") int tracesDays,
-                            @Value("${nib.retention.alerts-days:365}") int alertsDays,
-                            @Value("${nib.retention.batch-size:5000}") int batchSize,
-                            @Value("${nib.retention.cron:0 30 2 * * *}") String cron,
-                            @Value("${nib.retention.archive-days:30}") int archiveDays,
+                            SettingsService settings,
                             com.nibbank.monitor.service.watcher.WatchFolders folders,
                             Clock clock) {
-        this(jdbc, tx, jobRepository, new Settings(enabled, logsDays, tracesDays, alertsDays, batchSize, cron, archiveDays), clock,
-            folders);
+        this(jdbc, tx, jobRepository, () -> Settings.from(settings), clock, folders);
     }
 
+    /** Fixed policy (tests). */
     RetentionService(JdbcTemplate jdbc, TransactionTemplate tx, IngestionJobRepository jobRepository, Settings settings, Clock clock,
                      com.nibbank.monitor.service.watcher.WatchFolders folders) {
-        if (settings.logsDays() < 1 || settings.tracesDays() < 1 || settings.alertsDays() < 1 || settings.archiveDays() < 1) {
-            throw new IllegalStateException("nib.retention.*-days must be at least 1");
-        }
+        this(jdbc, tx, jobRepository, () -> settings, clock, folders);
+    }
+
+    private RetentionService(JdbcTemplate jdbc, TransactionTemplate tx, IngestionJobRepository jobRepository,
+                             Supplier<Settings> settingsSource, Clock clock,
+                             com.nibbank.monitor.service.watcher.WatchFolders folders) {
         this.jdbc = jdbc;
         this.tx = tx;
         this.jobRepository = jobRepository;
-        this.settings = new Settings(settings.enabled(), settings.logsDays(), settings.tracesDays(), settings.alertsDays(),
-            Math.max(100, Math.min(settings.batchSize(), 50_000)), settings.cron(), settings.archiveDays());
+        this.settingsSource = settingsSource;
         this.clock = clock;
         this.folders = folders;
     }
 
+    /** The policy in force right now, with every period clamped to a usable range. */
     public Settings settings() {
-        return settings;
+        return settingsSource.get().clamped();
     }
 
     public Run lastRun() {
         return lastRun.get();
     }
 
-    @Scheduled(cron = "${nib.retention.cron:0 30 2 * * *}")
+    /** Run by {@link com.nibbank.monitor.config.RetentionScheduleConfig} on the configured cron expression. */
     public void scheduledPurge() {
-        if (settings.enabled()) {
+        if (settings().enabled()) {
             try {
                 purge("scheduler");
             } catch (RuntimeException e) {
@@ -107,8 +123,10 @@ public class RetentionService {
     }
 
     public Run purge(String triggeredBy) {
+        Settings settings = settings();
         if (!settings.enabled()) {
-            throw ApiException.conflict("Data retention is disabled on this deployment (nib.retention.enabled=false)");
+            throw ApiException.conflict("Data retention is switched off. An administrator can turn it on under "
+                + "Settings \u2192 Data retention.");
         }
         if (!running.compareAndSet(false, true)) {
             throw ApiException.conflict("A retention purge is already running");
@@ -119,11 +137,12 @@ public class RetentionService {
             LocalDateTime traceCutoff = started.minusDays(settings.tracesDays());
             LocalDateTime alertCutoff = started.minusDays(settings.alertsDays());
 
-            long logs = deleteInBatches("SELECT id FROM logs WHERE timestamp < ? ORDER BY id LIMIT ?", "logs", logCutoff);
-            long[] traces = purgeTraces(traceCutoff);
+            int batchSize = settings.batchSize();
+            long logs = deleteInBatches("SELECT id FROM logs WHERE timestamp < ? ORDER BY id LIMIT ?", "logs", logCutoff, batchSize);
+            long[] traces = purgeTraces(traceCutoff, batchSize);
             long alerts = deleteInBatches(
                 "SELECT id FROM alerts WHERE created_at < ? AND acknowledged = TRUE AND incident_id IS NULL ORDER BY id LIMIT ?",
-                "alerts", alertCutoff);
+                "alerts", alertCutoff, batchSize);
             long files = purgeArchivedFiles(started.minusDays(settings.archiveDays()));
             // Job history follows the log period; a job whose file is still kept (failed/, or archives younger than
             // archive-days) stays until its file is gone
@@ -184,28 +203,28 @@ public class RetentionService {
         }
     }
 
-    private long deleteInBatches(String selectIds, String table, LocalDateTime cutoff) {
+    private long deleteInBatches(String selectIds, String table, LocalDateTime cutoff, int batchSize) {
         long total = 0;
         while (true) {
-            List<Long> ids = jdbc.queryForList(selectIds, Long.class, cutoff, settings.batchSize());
+            List<Long> ids = jdbc.queryForList(selectIds, Long.class, cutoff, batchSize);
             if (ids.isEmpty()) {
                 return total;
             }
             String in = ids.stream().map(String::valueOf).collect(Collectors.joining(","));
             Integer deleted = tx.execute(s -> jdbc.update("DELETE FROM " + table + " WHERE id IN (" + in + ")"));
             total += deleted == null ? 0 : deleted;
-            if (ids.size() < settings.batchSize()) {
+            if (ids.size() < batchSize) {
                 return total;
             }
         }
     }
 
-    private long[] purgeTraces(LocalDateTime cutoff) {
+    private long[] purgeTraces(LocalDateTime cutoff, int batchSize) {
         long traces = 0;
         long hops = 0;
         while (true) {
             List<Long> ids = jdbc.queryForList("SELECT id FROM transaction_traces WHERE start_time < ? ORDER BY id LIMIT ?",
-                Long.class, cutoff, settings.batchSize());
+                Long.class, cutoff, batchSize);
             if (ids.isEmpty()) {
                 return new long[] {traces, hops};
             }
@@ -215,7 +234,7 @@ public class RetentionService {
                 jdbc.update("DELETE FROM transaction_traces WHERE id IN (" + in + ")")});
             hops += r[0];
             traces += r[1];
-            if (ids.size() < settings.batchSize()) {
+            if (ids.size() < batchSize) {
                 return new long[] {traces, hops};
             }
         }
@@ -223,6 +242,7 @@ public class RetentionService {
 
     /** Admin view of the policy and the last run. */
     public Map<String, Object> describe() {
+        Settings settings = settings();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("enabled", settings.enabled());
         body.put("logsDays", settings.logsDays());

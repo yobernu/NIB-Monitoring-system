@@ -9,7 +9,7 @@ vi.mock('../api/client', async (importOriginal) => ({
   ...(await importOriginal()),
   usersApi: {
     getUsers: vi.fn(), createUser: vi.fn(), toggleStatus: vi.fn(), updateRoles: vi.fn(), resetPassword: vi.fn(),
-    updateUser: vi.fn(), deleteUser: vi.fn(),
+    updateUser: vi.fn(), deleteUser: vi.fn(), unlockUser: vi.fn(), clearLockouts: vi.fn(),
   },
   rolesApi: { getRoles: vi.fn(), getPermissions: vi.fn(), createRole: vi.fn(), updateRole: vi.fn(), deleteRole: vi.fn() },
 }));
@@ -29,6 +29,8 @@ beforeEach(() => {
   usersApi.toggleStatus.mockReset().mockResolvedValue({ data: {} });
   usersApi.updateRoles.mockReset().mockResolvedValue({ data: {} });
   usersApi.resetPassword.mockReset().mockResolvedValue({ data: {} });
+  usersApi.unlockUser.mockReset().mockResolvedValue({ data: {} });
+  usersApi.clearLockouts.mockReset().mockResolvedValue({ data: { cleared: 0 } });
   rolesApi.getRoles.mockReset().mockResolvedValue({ data: roles });
   rolesApi.getPermissions.mockReset().mockResolvedValue({ data: [
     { name: 'LOGS_VIEW', description: 'View logs' }, { name: 'LOGS_EXPORT', description: 'Export logs' },
@@ -440,5 +442,44 @@ describe('UsersPage — split dialogs keep no stale state', () => {
     renderWithProviders(<UsersPage />);
     expect(await screen.findByText('catalogue down')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /create role/i })).toBeDisabled();
+  });
+});
+
+describe('UsersPage — sign-in lockouts', () => {
+  const locked = [
+    { ...users[0] },
+    { id: 4, username: 'bekele', fullName: 'Bekele Dinsa', email: 'bekele@nibbank.et', enabled: true, roles: ['ROLE_OPERATOR'], locked: true },
+  ];
+
+  it('marks a locked-out account and offers an unlock that leaves the password alone', async () => {
+    const user = userEvent.setup();
+    usersApi.getUsers.mockResolvedValue({ data: locked });
+    render(<UsersPage />);
+
+    const row = await rowOf('bekele');
+    expect(within(row).getByText('LOCKED OUT')).toBeInTheDocument();
+
+    await user.click(within(row).getByRole('button', { name: /unlock bekele/i }));
+
+    await waitFor(() => expect(usersApi.unlockUser).toHaveBeenCalledWith(4));
+    expect(usersApi.resetPassword).not.toHaveBeenCalled();
+  });
+
+  it('offers no unlock for an account that is not locked', async () => {
+    usersApi.getUsers.mockResolvedValue({ data: locked });
+    render(<UsersPage />);
+    const row = await rowOf('tiruwork');
+    expect(within(row).queryByRole('button', { name: /unlock/i })).toBeNull();
+  });
+
+  it('clears every lockout, which is the only way back for a throttled address', async () => {
+    const user = userEvent.setup();
+    usersApi.clearLockouts.mockResolvedValue({ data: { cleared: 3 } });
+    render(<UsersPage />);
+
+    await user.click(await screen.findByRole('button', { name: /clear lockouts/i }));
+
+    await waitFor(() => expect(usersApi.clearLockouts).toHaveBeenCalled());
+    expect(await screen.findByText(/3 lockouts cleared/i)).toBeInTheDocument();
   });
 });

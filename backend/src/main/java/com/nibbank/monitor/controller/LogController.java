@@ -53,13 +53,8 @@ public class LogController {
     private final com.nibbank.monitor.service.ingestion.IngestionJobService jobService;
     private final com.nibbank.monitor.service.TelemetryStatsService statsService;
     private final boolean simulationEnabled;
-
-    @Value("${nib.export.max-rows:10000}")
-    private int exportMaxRows = 10_000;
-
-    /** /api/logs totals are exact up to this many rows (then reported as "N+", totalCapped=true). */
-    @Value("${nib.logs.count-cap:10000}")
-    private int countCap = 10_000;
+    /** Export limit and count cap are read per request from the settings page. */
+    private final com.nibbank.monitor.service.SettingsService settings;
     private final com.nibbank.monitor.service.TelemetryTrendService trendService;
 
     public LogController(LogEntryRepository logEntryRepository,
@@ -70,7 +65,9 @@ public class LogController {
                          com.nibbank.monitor.service.TelemetryTrendService trendService,
                          com.nibbank.monitor.service.ingestion.IngestionJobService jobService,
                          com.nibbank.monitor.service.TelemetryStatsService statsService,
+                         com.nibbank.monitor.service.SettingsService settings,
                          @Value("${nib.features.simulation-enabled:false}") boolean simulationEnabled) {
+        this.settings = settings;
         this.trendService = trendService;
         this.jobService = jobService;
         this.statsService = statsService;
@@ -82,7 +79,7 @@ public class LogController {
         this.simulationEnabled = simulationEnabled;
     }
 
-    @Operation(summary = "Search and filter logs", description = "Query ingested banking logs with multi-field search, pagination, server filter, log level filter, and business transaction toggle.")
+    @Operation(summary = "Search and filter logs", description = "Query ingested banking logs with multi-field search, pagination, server, channel and log level filters, a date range (from/to, both inclusive, a plain date covering the whole day) and a business transaction toggle.")
     @GetMapping
     @PreAuthorize("hasAuthority('LOGS_VIEW')")
     public ResponseEntity<Map<String, Object>> getLogs(
@@ -91,6 +88,9 @@ public class LogController {
             @RequestParam(required = false) Boolean isOnline,
             @RequestParam(required = false) Boolean businessOnly,
             @RequestParam(required = false) Boolean onlyTransactions,
+            @RequestParam(required = false) String channel,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to,
             @RequestParam(required = false) String search,
             @RequestParam(required = false) String searchIn,
             @RequestParam(defaultValue = "0") int page,
@@ -101,12 +101,13 @@ public class LogController {
 
         Pageable pageable = PageRequests.of(page, size, sortBy, direction, SORTABLE);
 
-        Specification<LogEntry> spec = buildSpec(serverName, logLevel, isOnline, businessOnly, onlyTransactions, search,
-            searchIn, authentication);
+        Specification<LogEntry> spec = buildSpec(serverName, logLevel, isOnline, businessOnly, onlyTransactions, channel,
+            from, to, search, searchIn, authentication);
 
         LogEntryRepository.CappedPage pagedResult;
         try {
-            pagedResult = logEntryRepository.findPageCapped(spec, pageable, countCap);
+            pagedResult = logEntryRepository.findPageCapped(spec, pageable,
+                settings.integer(com.nibbank.monitor.settings.SettingKeys.LOGS_COUNT_CAP));
         } catch (org.springframework.dao.QueryTimeoutException | jakarta.persistence.QueryTimeoutException e) {
             // Protects the database from searches that would read most of the table (e.g. a very common word)
             throw new ApiException(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY, "SEARCH_TOO_BROAD",
@@ -125,10 +126,67 @@ public class LogController {
         return ResponseEntity.ok(response);
     }
 
+    /**
+     * The channels worth offering in the Logs filter: those configured on the nodes, plus any that entries carry
+     * from the lines themselves. A node's channel is a default for everything it delivers; a line that names its
+     * own channel overrides it, so both sources can appear.
+     */
+    @Operation(summary = "Channels available for filtering",
+        description = "Distinct channel codes across the registered nodes and the stored log entries, sorted.")
+    @GetMapping("/channels")
+    @PreAuthorize("hasAuthority('LOGS_VIEW')")
+    public ResponseEntity<List<String>> getChannels() {
+        Set<String> channels = new TreeSet<>();
+        for (String channel : logEntryRepository.findDistinctChannels()) {
+            if (channel != null && !channel.isBlank()) {
+                channels.add(channel);
+            }
+        }
+        serverNodeRepository.findAll().forEach(node -> {
+            if (node.getChannel() != null && !node.getChannel().isBlank()) {
+                channels.add(node.getChannel());
+            }
+        });
+        return ResponseEntity.ok(new ArrayList<>(channels));
+    }
+
     /** Filter specification shared by the paged list and the CSV export (identical semantics). */
+    /**
+     * Start of the range. A plain date ({@code 2026-10-01}) means the whole day, so it starts at midnight; a
+     * date and time ({@code 2026-10-01T09:30}) is taken as written. Both ends are inclusive, which is what a
+     * reader of "from 1 October to 3 October" expects.
+     */
+    private static LocalDateTime startOfRange(String value) {
+        return rangeBound(value, "from", java.time.LocalDate::atStartOfDay);
+    }
+
+    /** End of the range: a plain date covers that day to its last instant, so the day itself is included. */
+    private static LocalDateTime endOfRange(String value) {
+        return rangeBound(value, "to", date -> date.atTime(java.time.LocalTime.MAX));
+    }
+
+    private static LocalDateTime rangeBound(String value, String name,
+                                            java.util.function.Function<java.time.LocalDate, LocalDateTime> wholeDay) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String text = value.trim();
+        try {
+            return wholeDay.apply(java.time.LocalDate.parse(text));
+        } catch (java.time.format.DateTimeParseException dateOnly) {
+            try {
+                return LocalDateTime.parse(text);
+            } catch (java.time.format.DateTimeParseException e) {
+                throw ApiException.badRequest("'" + name + "' must be a date (2026-10-01) or a date and time "
+                    + "(2026-10-01T09:30), not '" + LogSanitizer.clean(text) + "'");
+            }
+        }
+    }
+
     private Specification<LogEntry> buildSpec(String serverName, LogLevel logLevel, Boolean isOnline,
-                                              Boolean businessOnly, Boolean onlyTransactions, String search,
-                                              String searchIn, Authentication authentication) {
+                                              Boolean businessOnly, Boolean onlyTransactions, String channel,
+                                              String from, String to, String search, String searchIn,
+                                              Authentication authentication) {
         if (search != null && search.length() > MAX_SEARCH_LENGTH) {
             throw ApiException.badRequest("Search text must be at most " + MAX_SEARCH_LENGTH + " characters");
         }
@@ -143,6 +201,21 @@ public class LogController {
         }
         if (isOnline != null) {
             spec = spec.and((root, query, cb) -> cb.equal(root.get("isOnline"), isOnline));
+        }
+        if (channel != null && !channel.isBlank() && !"ALL".equalsIgnoreCase(channel)) {
+            String code = channel.trim().toUpperCase(Locale.ROOT);
+            spec = spec.and((root, query, cb) -> cb.equal(root.get("channel"), code));
+        }
+        LocalDateTime start = startOfRange(from);
+        LocalDateTime end = endOfRange(to);
+        if (start != null && end != null && start.isAfter(end)) {
+            throw ApiException.badRequest("The start of the date range is after its end ('from' " + from + " > 'to' " + to + ")");
+        }
+        if (start != null) {
+            spec = spec.and((root, query, cb) -> cb.greaterThanOrEqualTo(root.get("timestamp"), start));
+        }
+        if (end != null) {
+            spec = spec.and((root, query, cb) -> cb.lessThanOrEqualTo(root.get("timestamp"), end));
         }
         boolean filterBusinessOnly = Boolean.TRUE.equals(businessOnly) || Boolean.TRUE.equals(onlyTransactions);
         if (filterBusinessOnly) {
@@ -173,7 +246,7 @@ public class LogController {
      * Capped at {@code nib.export.max-rows}; the {@code X-Export-Truncated} header reports capping. Every export is
      * recorded in the security audit log (data egress).
      */
-    @Operation(summary = "Export logs to CSV", description = "Exports filtered logs adhering to RFC 4180 with UTF-8 BOM, formula-injection protection, and capped rows.")
+    @Operation(summary = "Export logs to CSV", description = "Exports the logs the page is showing (the same filters, date range included) adhering to RFC 4180 with UTF-8 BOM, formula-injection protection, and capped rows.")
     @GetMapping("/export")
     @PreAuthorize("hasAuthority('LOGS_EXPORT')")
     public ResponseEntity<byte[]> exportCsv(
@@ -182,16 +255,20 @@ public class LogController {
             @RequestParam(required = false) Boolean isOnline,
             @RequestParam(required = false) Boolean businessOnly,
             @RequestParam(required = false) Boolean onlyTransactions,
+            @RequestParam(required = false) String channel,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to,
             @RequestParam(required = false) String search,
             @RequestParam(required = false) String searchIn,
             Authentication authentication) {
 
-        Specification<LogEntry> spec = buildSpec(serverName, logLevel, isOnline, businessOnly, onlyTransactions, search,
-            searchIn, authentication);
+        Specification<LogEntry> spec = buildSpec(serverName, logLevel, isOnline, businessOnly, onlyTransactions, channel,
+            from, to, search, searchIn, authentication);
         StringBuilder csv = new StringBuilder(64 * 1024);
         csv.append('\uFEFF');
-        csv.append("Timestamp,Level,Source,Service,Transaction ID,Customer Info (PII),Status,Message\r\n");
+        csv.append("Timestamp,Level,Source,Service,Channel,Transaction ID,Customer Info (PII),Status,Message\r\n");
 
+        int exportMaxRows = settings.integer(com.nibbank.monitor.settings.SettingKeys.EXPORT_MAX_ROWS);
         int written = 0;
         boolean truncated = false;
         int pageNo = 0;
@@ -208,12 +285,14 @@ public class LogController {
                 LogEntryDTO d = LogEntryDTO.fromEntity(entry, true);
                 String customer = java.util.stream.Stream.of(
                         d.getAccountNumber() == null ? null : "Acc: " + d.getAccountNumber(),
+                        d.getCreditorAccount() == null ? null : "Cr: " + d.getCreditorAccount(),
                         d.getPhoneNumber() == null ? null : "Ph: " + d.getPhoneNumber())
                     .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.joining(" / "));
                 csv.append(csvCell(d.getTimestamp() == null ? "" : d.getTimestamp().toString().replace('T', ' '))).append(',')
                     .append(csvCell(d.getLogLevel() == null ? "" : d.getLogLevel().name())).append(',')
                     .append(csvCell(d.getServerName())).append(',')
                     .append(csvCell(d.getServiceName())).append(',')
+                    .append(csvCell(d.getChannel())).append(',')
                     .append(csvCell(d.getTransactionId())).append(',')
                     .append(csvCell(customer.isEmpty() ? "Masked/None" : customer)).append(',')
                     .append(csvCell(Boolean.TRUE.equals(d.getIsOnline()) ? "Online" : "Historical")).append(',')

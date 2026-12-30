@@ -92,6 +92,8 @@ export const logsApi = {
    */
   getLogs: (params) => api.get('/logs', { params }),
   getStats: () => api.get('/logs/stats'),
+  /** Channel codes worth offering in the filter: those configured on nodes plus those read from entries. */
+  getChannels: () => api.get('/logs/channels'),
   /** Bucketed log volume by level. range: '24h' | '7d' | '30d' */
   getTimeseries: (range = '24h') => api.get('/logs/stats/timeseries', { params: { range } }),
   unmask: (id, justification) => api.post(`/logs/${seg(id)}/unmask`, { justification }),
@@ -174,6 +176,10 @@ export const usersApi = {
   updateUser: (id, data) => api.put(`/users/${seg(id)}`, data),
   /** Soft delete (deactivates and hides the account; the username is never reused). */
   deleteUser: (id) => api.delete(`/users/${seg(id)}`),
+  /** Clears the sign-in lockout on one account, leaving its password alone. */
+  unlockUser: (id) => api.post(`/users/${seg(id)}/unlock`),
+  /** Clears every sign-in lockout, for accounts and for client addresses. */
+  clearLockouts: () => api.post('/users/lockouts/clear'),
 };
 
 export const rolesApi = {
@@ -203,6 +209,26 @@ export const adminApi = {
   getRetention: () => api.get('/admin/retention'),
   /** Runs a purge now → { startedAt, finishedAt, triggeredBy, logsDeleted, tracesDeleted, hopsDeleted, alertsDeleted, jobsDeleted, filesDeleted } */
   runRetention: () => api.post('/admin/retention/run', null, { timeout: UPLOAD_TIMEOUT_MS }),
+};
+
+/**
+ * ROLE_ADMIN: the run-time configuration of the monitor (table app_settings), grouped for the settings page.
+ * Response: { total, groups: [{ id, label, description, settings: [{ key, label, description, type, value,
+ * defaultValue, min, max, unit, updatedAt, updatedBy }] }] }. `type` is BOOLEAN | INTEGER | LONG | TEXT | EMAIL |
+ * EMAIL_LIST | CRON. A change takes effect without a restart; 400 names the setting that was refused.
+ */
+export const settingsApi = {
+  getSettings: () => api.get('/admin/settings'),
+  /** values: { [key]: stringValue } — validated as one change, so nothing is stored when one value is refused. */
+  updateSettings: (values) => api.put('/admin/settings', { values }),
+  /** Restores every parameter to the value it shipped with. */
+  resetSettings: () => api.post('/admin/settings/reset'),
+  /**
+   * keys: the complete set of parameters to keep off this administrator's own settings page — not a delta, so
+   * sending what the page is showing is always right. An empty list shows every parameter again. Nobody else's
+   * page changes and no value changes: a hidden parameter goes on being used exactly as before.
+   */
+  updateHidden: (keys) => api.put('/admin/settings/hidden', { keys }),
 };
 
 export const auditApi = {

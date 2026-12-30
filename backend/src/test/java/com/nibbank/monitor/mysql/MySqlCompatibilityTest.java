@@ -108,30 +108,49 @@ class MySqlCompatibilityTest {
     }
 
     @Test
-    @DisplayName("Full-text search: word prefixes over message + service, stopwords searchable, index used")
-    void fullTextSearch() throws Exception {
+    @DisplayName("Text search matches any part of a word, including stopwords and inner substrings")
+    void textSearch() throws Exception {
         seed();
         assertEquals(List.of("TX-B-200"), search("transfer fail", null));
         assertEquals(List.of("TX-A-100", "TX-B-200"), search("custom", null));
         assertEquals(List.of("TXA-9"), search("biller", null));
-        assertEquals(List.of("TXA-9"), search("for invoice", "TEXT"), "built without a stopword list");
+        assertEquals(List.of("TXA-9"), search("for invoice", "TEXT"), "no stopword list stands in the way");
         assertEquals(1, search("healthcheck", "TEXT").size());
-        assertTrue(search("ransfer", null).isEmpty());
-
-        List<Map<String, Object>> plan = jdbc.queryForList(
-            "EXPLAIN SELECT id FROM logs WHERE MATCH(message, service_name) AGAINST('+transfer*' IN BOOLEAN MODE) > 0 ORDER BY timestamp DESC LIMIT 25");
-        assertEquals("fulltext", String.valueOf(plan.get(0).get("type")), plan.toString());
+        assertEquals(List.of("TX-A-100", "TX-B-200"), search("ransfer", null), "inner substring");
     }
 
     @Test
-    @DisplayName("Identifiers: case-insensitive transaction prefix (index range) and exact customer ids")
+    @DisplayName("Identifiers match in any position: transaction id, IPS message id, account and phone")
     void identifierSearch() throws Exception {
         seed();
         assertEquals(List.of("TX-A-100"), search("tx-a", "TRANSACTION"));
+        assertEquals(List.of("TX-A-100"), search("a-100", "TRANSACTION"), "suffix");
         assertEquals(List.of("TX-A-100"), search("0911223344", "CUSTOMER"));
         assertEquals(List.of("TX-B-200"), search("700023456789", null));
-        List<Map<String, Object>> plan = jdbc.queryForList("EXPLAIN SELECT id FROM logs WHERE transaction_id LIKE 'TX-A%'");
-        assertEquals("range", String.valueOf(plan.get(0).get("type")), plan.toString());
+        assertEquals(List.of("TX-B-200"), search("3456789", "CUSTOMER"), "partial account");
+    }
+
+    /**
+     * What searching any part of a word costs. {@code LIKE '%x%'} cannot use an index, so every Logs search reads
+     * the table; the time-out in Settings → Logs turns a search that reads too much into a 422 rather than a stalled
+     * page. The indexes that an index-friendly search would need are still in place, so the decision is reversible:
+     * this test fails if one of them is dropped, which would make going back a migration rather than a code change.
+     */
+    @Test
+    @DisplayName("Substring search scans the table, and the indexes needed to go back are still there")
+    void substringSearchScansButTheWayBackIsIntact() throws Exception {
+        seed();
+        List<Map<String, Object>> plan = jdbc.queryForList(
+            "EXPLAIN SELECT id FROM logs WHERE LOWER(message) LIKE '%transfer%' ORDER BY timestamp DESC LIMIT 25");
+        assertEquals("ALL", String.valueOf(plan.get(0).get("type")),
+            "a substring search reads every row; narrow it with a node, level or time filter: " + plan);
+
+        for (String index : List.of("ft_logs_message_service", "idx_log_account", "idx_log_phone", "idx_log_tx_id")) {
+            Integer found = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() "
+                    + "AND table_name = 'logs' AND index_name = ?", Integer.class, index);
+            assertEquals(1, found == null ? 0 : Math.min(found, 1), index + " is missing");
+        }
     }
 
     @Test

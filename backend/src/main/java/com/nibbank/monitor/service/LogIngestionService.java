@@ -2,6 +2,7 @@ package com.nibbank.monitor.service;
 
 import com.nibbank.monitor.entity.LogEntry;
 import com.nibbank.monitor.repository.ServerNodeRepository;
+import com.nibbank.monitor.settings.SettingKeys;
 import com.nibbank.monitor.service.ingestion.ChunkProgress;
 import com.nibbank.monitor.service.ingestion.EntryStream;
 import com.nibbank.monitor.service.ingestion.FormatMismatchException;
@@ -14,7 +15,6 @@ import com.nibbank.monitor.util.LogSanitizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.TransientDataAccessException;
 import org.springframework.stereotype.Service;
@@ -30,6 +30,8 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 
 /**
  * Log ingestion pipeline (FR-1, NFR-2.1).
@@ -54,32 +56,43 @@ public class LogIngestionService {
     private final IngestionChunkWriter chunkWriter;
     private final ServerNodeRepository serverNodeRepository;
     private final Clock clock;
-    private final int chunkSize;
-    private final EntryStream.Limits limits;
+    /** Batch size and entry limits are read when a file starts, so a change applies to the next job. */
+    private final IntSupplier chunkSize;
+    private final Supplier<EntryStream.Limits> limits;
 
     @Autowired
     public LogIngestionService(LogParserRegistry parserRegistry,
                                IngestionChunkWriter chunkWriter,
                                ServerNodeRepository serverNodeRepository,
                                Clock clock,
-                               @Value("${nib.ingestion.chunk-size:500}") int chunkSize,
-                               @Value("${nib.ingestion.max-line-bytes:1048576}") int maxLineBytes,
-                               @Value("${nib.ingestion.max-entry-lines:1000}") int maxEntryLines,
-                               @Value("${nib.ingestion.max-entry-chars:262144}") int maxEntryChars) {
-        this.parserRegistry = parserRegistry;
-        this.chunkWriter = chunkWriter;
-        this.serverNodeRepository = serverNodeRepository;
-        this.clock = clock;
-        this.chunkSize = Math.max(1, chunkSize);
-        this.limits = new EntryStream.Limits(maxLineBytes, maxEntryLines, maxEntryChars);
+                               SettingsService settings) {
+        this(parserRegistry, chunkWriter, serverNodeRepository, clock,
+            () -> settings.integer(SettingKeys.INGESTION_CHUNK_SIZE),
+            () -> new EntryStream.Limits(settings.integer(SettingKeys.INGESTION_MAX_LINE_BYTES),
+                settings.integer(SettingKeys.INGESTION_MAX_ENTRY_LINES),
+                settings.integer(SettingKeys.INGESTION_MAX_ENTRY_CHARS)));
     }
 
     /** Default limits (tests and tools). */
     public LogIngestionService(LogParserRegistry parserRegistry, IngestionChunkWriter chunkWriter,
                                ServerNodeRepository serverNodeRepository, Clock clock, int chunkSize) {
-        this(parserRegistry, chunkWriter, serverNodeRepository, clock, chunkSize,
-            EntryStream.Limits.defaults().maxLineBytes(), EntryStream.Limits.defaults().maxEntryLines(),
-            EntryStream.Limits.defaults().maxEntryChars());
+        this(parserRegistry, chunkWriter, serverNodeRepository, clock, () -> chunkSize, EntryStream.Limits::defaults);
+    }
+
+    private LogIngestionService(LogParserRegistry parserRegistry, IngestionChunkWriter chunkWriter,
+                                ServerNodeRepository serverNodeRepository, Clock clock,
+                                IntSupplier chunkSize, Supplier<EntryStream.Limits> limits) {
+        this.parserRegistry = parserRegistry;
+        this.chunkWriter = chunkWriter;
+        this.serverNodeRepository = serverNodeRepository;
+        this.clock = clock;
+        this.chunkSize = chunkSize;
+        this.limits = limits;
+    }
+
+    /** Entries written per database transaction, as configured right now (at least one). */
+    private int chunkSize() {
+        return Math.max(1, chunkSize.getAsInt());
     }
 
     /**
@@ -134,7 +147,7 @@ public class LogIngestionService {
         List<PreparedLine> lines = new ArrayList<>(1);
         try {
             EntryStream stream = new EntryStream(new ByteArrayInputStream(rawLine.getBytes(StandardCharsets.UTF_8)),
-                node, parser, clock, limits, 0, 0, false);
+                node, parser, clock, limits.get(), 0, 0, false);
             while (stream.advance()) {
                 if (stream.current() != null) {
                     lines.add(stream.current());
@@ -170,7 +183,8 @@ public class LogIngestionService {
                 throw new IllegalStateException("the file is shorter than its committed resume point (it was changed)");
             }
         }
-        EntryStream stream = new EntryStream(in, node, parser, clock, limits, resumeLines, resumeBytes, true);
+        EntryStream stream = new EntryStream(in, node, parser, clock, limits.get(), resumeLines, resumeBytes, true);
+        int chunkSize = chunkSize();
         List<PreparedLine> buffer = new ArrayList<>(chunkSize);
         long committedLine = resumeLines;
         long committedOffset = resumeBytes;

@@ -17,12 +17,30 @@ export function ModeBadge({ online }) {
   );
 }
 
+/** Masked account numbers (debtor and optional creditor) as delivered by the API. */
+export function MaskedAccount({ log }) {
+  if (!log?.accountNumber && !log?.creditorAccount) return <span className="text-subtle">—</span>;
+  return (
+    <div className="font-mono text-xs leading-5 tabular whitespace-nowrap">
+      {log.accountNumber && <div>{log.accountNumber}</div>}
+      {log.creditorAccount && <div className="text-muted">To: {log.creditorAccount}</div>}
+    </div>
+  );
+}
+
+/** Masked customer phone number as delivered by the API. */
+export function MaskedPhone({ log }) {
+  if (!log?.phoneNumber) return <span className="text-subtle">—</span>;
+  return <span className="font-mono text-xs leading-5 tabular whitespace-nowrap">{log.phoneNumber}</span>;
+}
+
 /** Masked customer identifiers as delivered by the API (never unmasked here). */
 export function MaskedCustomer({ log }) {
   if (!hasMaskedPii(log)) return <span className="text-subtle">—</span>;
   return (
     <div className="font-mono text-xs leading-5 tabular whitespace-nowrap">
       {log.accountNumber && <div>Acc: {log.accountNumber}</div>}
+      {log.creditorAccount && <div className="text-muted">To: {log.creditorAccount}</div>}
       {log.phoneNumber && <div className="text-muted">Ph: {log.phoneNumber}</div>}
     </div>
   );

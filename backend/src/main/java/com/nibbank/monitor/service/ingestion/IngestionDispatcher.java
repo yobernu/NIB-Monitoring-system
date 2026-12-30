@@ -6,6 +6,8 @@ import com.nibbank.monitor.repository.IngestionJobRepository;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import com.nibbank.monitor.service.SettingsService;
+import com.nibbank.monitor.settings.SettingKeys;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -24,6 +26,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntSupplier;
 
 /**
  * Runs ingestion jobs. The database is the queue: every {@code nib.ingestion.dispatch-interval-ms} (and right after
@@ -47,7 +50,8 @@ public class IngestionDispatcher {
     private final Clock clock;
     private final int workers;
     private final long intervalMs;
-    private final int staleRunningMinutes;
+    /** Read per tick, so the crashed-job grace period can be changed on the settings page. */
+    private final IntSupplier staleRunningMinutes;
     private volatile boolean recovered;
     private final ExecutorService pool;
     private final ScheduledExecutorService ticker;
@@ -58,14 +62,14 @@ public class IngestionDispatcher {
     public IngestionDispatcher(IngestionJobRepository jobs, IngestionJobRunner runner, TransactionTemplate tx, Clock clock,
                                @Value("${nib.ingestion.workers:3}") int workers,
                                @Value("${nib.ingestion.dispatch-interval-ms:2000}") long intervalMs,
-                               @Value("${nib.ingestion.stale-running-minutes:10}") int staleRunningMinutes) {
+                               SettingsService settings) {
         this.jobs = jobs;
         this.runner = runner;
         this.tx = tx;
         this.clock = clock;
         this.workers = Math.max(1, workers);
         this.intervalMs = Math.max(100, intervalMs);
-        this.staleRunningMinutes = Math.max(1, staleRunningMinutes);
+        this.staleRunningMinutes = () -> Math.max(1, settings.integer(SettingKeys.INGESTION_STALE_RUNNING_MINUTES));
         AtomicInteger seq = new AtomicInteger();
         this.pool = Executors.newFixedThreadPool(this.workers, r -> daemon(r, "ingest-" + seq.incrementAndGet()));
         this.ticker = Executors.newSingleThreadScheduledExecutor(r -> daemon(r, "ingest-dispatch"));
@@ -108,7 +112,7 @@ public class IngestionDispatcher {
     private void requeueOrphans() {
         LocalDateTime now = LocalDateTime.now(clock);
         // First pass after start-up: nothing runs here yet, so every RUNNING job was stopped by the restart
-        LocalDateTime staleBefore = recovered ? now.minusMinutes(staleRunningMinutes) : now.plusSeconds(1);
+        LocalDateTime staleBefore = recovered ? now.minusMinutes(staleRunningMinutes.getAsInt()) : now.plusSeconds(1);
         recovered = true;
         for (IngestionJob job : jobs.findByStatusOrderByIdAsc(Status.RUNNING)) {
             if (!active.containsKey(job.getId())) {

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, KeyRound } from 'lucide-react';
 import Modal from '../Modal';
 import { Button, LevelBadge } from '../ui';
-import { AccountVerificationBadge, ModeBadge, MaskedCustomer } from './LogBadges';
+import { AccountVerificationBadge, ModeBadge, MaskedAccount, MaskedPhone } from './LogBadges';
 import { formatLogTime, hasMaskedPii } from './logFormat';
 
 function CopyButton({ text, label }) {
@@ -58,6 +58,7 @@ export default function LogDetailModal({ log, onClose, onSelectTx, canUnmask, on
           {log.serverIp && <span className="ml-2 text-xs text-muted font-mono">{log.serverIp}</span>}
         </DetailRow>
         <DetailRow label="Service">{log.serviceName || '—'}</DetailRow>
+        <DetailRow label="Channel">{log.channel ? log.channel.replace(/_/g, ' ') : '—'}</DetailRow>
         <DetailRow label="Transaction">
           {log.transactionId ? (
             <button
@@ -77,9 +78,9 @@ export default function LogDetailModal({ log, onClose, onSelectTx, canUnmask, on
         <DetailRow label="Mode">
           <ModeBadge online={log.isOnline} />
         </DetailRow>
-        <DetailRow label="Customer (masked)">
+        <DetailRow label="Account (masked)">
           <div className="flex flex-wrap items-center gap-2">
-            <MaskedCustomer log={log} />
+            <MaskedAccount log={log} />
             <AccountVerificationBadge log={log} />
             {canUnmask && hasMaskedPii(log) && (
               <Button size="xs" variant="soft" icon={KeyRound} onClick={() => onUnmask(log)}>
@@ -87,6 +88,9 @@ export default function LogDetailModal({ log, onClose, onSelectTx, canUnmask, on
               </Button>
             )}
           </div>
+        </DetailRow>
+        <DetailRow label="Phone (masked)">
+          <MaskedPhone log={log} />
         </DetailRow>
       </dl>
 

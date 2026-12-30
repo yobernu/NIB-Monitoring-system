@@ -31,6 +31,12 @@ Installation: [GO_LIVE_RUNBOOK.md](GO_LIVE_RUNBOOK.md). Using the console: [../U
 
 No other actuator endpoint is exposed, and nginx returns 404 for everything else under `/actuator`.
 
+> **A settings change can turn health DOWN.** `logWatcher` reports DOWN while any disk has less free space than
+> *Settings → Ingestion → Minimum free disk*. Setting that floor above the space actually free makes the node
+> unhealthy immediately and, two minutes later, pages whoever watches `/actuator/health`. The Settings page warns
+> before saving such a value, but the check is advisory — it compares against free space at the moment the page
+> was loaded.
+
 Recommended alerts in the bank's monitoring system:
 
 | Condition | Severity |
@@ -49,10 +55,18 @@ Recommended alerts in the bank's monitoring system:
 | File | Content | Rotation |
 | :--- | :--- | :--- |
 | `nib-monitor.log` | Application events and errors | Daily or at 50 MB, compressed, kept 30 days, 2 GB cap |
-| `security-audit.log` | `SECURITY_AUDIT` events: logins and lockouts, password changes, account and role changes, unmasking, exports, look-ups by customer identifier, uploads, node changes, retention runs | Daily or at 50 MB, compressed, kept 365 days |
+| `security-audit.log` | `SECURITY_AUDIT` events: logins and lockouts, password changes, account and role changes, unmasking, exports, look-ups by customer identifier, uploads, node changes, retention runs, settings changes | Daily or at 50 MB, compressed, kept 365 days |
 
 * Every log line, including stack traces, passes a masking converter that hides Ethiopian mobile numbers (`+2517…`, `+2519…`, `07…`, `09…`) and 10–16 digit account numbers. It does **not** mask e-mail addresses or names. Do not add logging of request bodies.
 * User-supplied values are sanitised against log forging (line breaks and control characters replaced).
+* **A settings change is recorded here only.** Each one writes `SETTING_CHANGED by=… key=… from=… to=…`, with
+  `USER_UNLOCKED` and `LOGIN_LOCKOUTS_CLEARED` for the lockout actions. The in-app audit page covers PII access,
+  not configuration, so a review of who loosened the sign-in lockout or shortened a retention period reads this
+  file (or the SIEM copy of it).
+* **Taking a parameter off the Settings page is not a settings change** and is deliberately not here: it changes
+  no value and nothing the monitor does, and it narrows one administrator's own view of the page, never anyone
+  else's. It is an ordinary `nib-monitor.log` line (`Settings page visibility changed by=…`). A parameter that
+  someone has hidden still appears in `SETTING_CHANGED` the moment its value is changed.
 * The security-audit log is evidence. Ship it to the bank's SIEM or log archive and keep it per the bank's retention policy (at least as long as the 365-day local copy).
 * In the `dev` and `test` profiles logs go to the console only.
 
@@ -102,6 +116,7 @@ The dump includes the PII-audit triggers. For a real restore: stop the service, 
 ```
 /var/lib/nib-monitor/watch/incoming/
   <node-name>/...           deliveries for that node
+  <node-name>/history/...   the same, but stored as history: an archive, not live telemetry
   *.log|*.txt|*.csv[.gz]    flat deliveries, routed by node file-name patterns
   processing/<node>/        claimed files being ingested           <job>_<name>
   processed/<node>/         ingested                                <job>_<name>
@@ -111,8 +126,10 @@ The dump includes the PII-audit triggers. For a real restore: stop the service, 
 ```
 Every file that arrives gets a job row, including rejected and duplicate ones, so nothing disappears silently. The application folders are private to the service account.
 
+**Ordinary deliveries do not need the history folder.** Each entry is classified as it is stored: live when it is no older than the *Live window* (Settings → Alert rules, default 15 minutes) plus the node's expected delivery interval at the moment the file arrived, otherwise history. A back-filled month is therefore history and today's tail is live, even in the same file, and only live failures alert. `<node>/history/` is the override for a file whose entries are recent but are not telemetry — a replay, a copy of a file already ingested elsewhere, a test extract: everything in it is stored as history and nothing in it alerts.
+
 ### 5.3 Safety checks
-Before a file is claimed: symbolic links and files with other hard links are refused (a delivery account cannot make the service read files it was not given; files are opened without following links), as are files larger than `NIB_WATCHER_MAX_FILE_BYTES` (5 GiB), empty files, binary content, corrupt `.gz` files and decompression bombs (decompressed size limit and a 200:1 ratio limit). Passwords, PINs, OTPs, tokens and Authorization headers found in log text are replaced by `[REDACTED]` before anything is stored; the job shows how many entries were redacted. **If a source system logs credentials, have its owner rotate them** — redaction protects this system, not the source.
+Before a file is claimed: symbolic links and files with other hard links are refused (a delivery account cannot make the service read files it was not given; files are opened without following links), as are files larger than the limit in **Settings → Folder watcher** (5 GiB), empty files, binary content, corrupt `.gz` files and decompression bombs (decompressed size limit and a 200:1 ratio limit). Passwords, PINs, OTPs, tokens and Authorization headers found in log text are replaced by `[REDACTED]` before anything is stored; the job shows how many entries were redacted. **If a source system logs credentials, have its owner rotate them** — redaction protects this system, not the source.
 
 ### 5.4 Node ingestion profile (Servers → edit node)
 | Setting | Effect |
@@ -122,7 +139,7 @@ Before a file is claimed: symbolic links and files with other hard links are ref
 | Time zone | Zone of time stamps written without an offset (empty = the server's zone). A wrong zone shows as *dated in the future* on the job |
 | Minimum level | INFO (drop DEBUG/TRACE — about 84 % of SuperApp NLog volume) or WARN; warnings and errors are always kept |
 | Expected delivery interval | Alerts (*No telemetry*) when nothing arrives for twice this long, and widens the live alert window (errors in an hourly file still alert) |
-| Channel, position, final hop | Channel of transactions starting on the node; tie-break order of hops; a final hop (core, switch) completes a transaction |
+| Channel, position, final hop | Channel of transactions **starting** on the node — every later hop of the same transaction is stored under it, so set it only on nodes customers actually reach (an ESB in the middle is better left empty); tie-break order of hops; a final hop (core, switch) completes a transaction |
 
 ### 5.5 Job states, counters and retry
 `CLAIMING → QUEUED → RUNNING → COMPLETED`, or `RETRYING` (database unavailable; back-off 30 s doubling to 30 min, up to 8 attempts) → `FAILED`; `REJECTED` and `DUPLICATE` are final outcomes with a reason. At most one file per node runs at a time; `NIB_INGESTION_WORKERS` (default 3) nodes in parallel.
@@ -135,10 +152,10 @@ The **Ingestion** page (operators and administrators) shows each node's waiting 
 A crash never loses or duplicates an entry: progress is committed with every chunk at the exact byte offset after the last complete entry. At start-up, interrupted jobs are re-queued and resume there; a claim cut short is completed or undone; a file found in `processing/` without a job is taken again.
 
 ### 5.7 Uploads
-Operators upload `.log`/`.txt` files up to 50 MB in the console **for a chosen node**. Files are copied to `/var/lib/nib-monitor/spool` (owner-only) and deleted when the job ends; orphaned copies are removed at start-up. At most `NIB_INGESTION_MAX_QUEUED` (20) uploads can wait.
+Operators upload `.log`/`.txt` files up to 50 MB in the console **for a chosen node**. Files are copied to `/var/lib/nib-monitor/spool` (owner-only) and deleted when the job ends; orphaned copies are removed at start-up. At most **Settings → Ingestion → Upload queue depth** (20) uploads can wait.
 
 ### 5.8 Disk sizing and throughput
-* Archives hold raw logs (customer data): plan for the daily delivery volume × `NIB_RETENTION_ARCHIVE_DAYS` (the SuperApp node alone produces about 2 GB per day) plus room for `failed/`. `DISK_LOW` (critical alert, health DOWN) fires below `NIB_INGESTION_MIN_FREE_BYTES` (2 GiB) on a watch folder or the spool.
+* Archives hold raw logs (customer data): plan for the daily delivery volume × the archive age in **Settings → Data retention** (the SuperApp node alone produces about 2 GB per day) plus room for `failed/`. `DISK_LOW` (critical alert, health DOWN) fires below the low-disk floor in **Settings → Ingestion** (2 GiB) on a watch folder or the spool.
 * Entries are written 500 per transaction with multi-row inserts. Throughput depends mainly on MySQL: size `innodb_buffer_pool_size` to hold the hot indexes (at least 2 GB per million stored entries).
 
 ### 5.9 Troubleshooting deliveries
@@ -157,11 +174,18 @@ Operators upload `.log`/`.txt` files up to 50 MB in the console **for a chosen n
 
 ## 6. Data retention
 
-Disabled by default. Enable with `NIB_RETENTION_ENABLED=true` and set `NIB_RETENTION_LOGS_DAYS`, `NIB_RETENTION_TRACES_DAYS`, `NIB_RETENTION_ALERTS_DAYS` and `NIB_RETENTION_ARCHIVE_DAYS` as decided by compliance, then restart.
-* Runs daily at 02:30 in batches of 5,000 rows. Administrators see the policy, its cut-off dates and the last run on **Administration → Data retention**, and can start a run there (typing PURGE to confirm); API `GET /api/admin/retention`, `POST /api/admin/retention/run`.
+Disabled by default. An administrator switches it on and sets the periods on **Administration → Settings → Data retention** (log, transaction, alert and archive ages, batch size and the purge schedule), as decided by compliance. The change applies at once — no restart.
+* Runs on the configured schedule (02:30 by default) in batches of 5,000 rows. Administrators see the policy, its cut-off dates and the last run on **Administration → Data retention**, and can start a run there (typing PURGE to confirm); API `GET /api/admin/retention`, `POST /api/admin/retention/run`.
 * Deletes: log entries older than the log age; traces (and hops) older than the trace age; alerts older than the alert age that are acknowledged and not linked to an incident; archived delivered files in `processed/`, `rejected/` and `duplicates/` older than the archive age; finished ingestion-job records older than the log age once their file is gone.
 * Never deletes: the PII audit log, incidents, users, roles, configuration, and files in `failed/` (they wait for an operator).
 * Every run is written to `security-audit.log` (`RETENTION_PURGE`). Node log counters are re-based automatically within 10 minutes.
+
+**Before changing a period or the schedule:**
+* **Shortening a period deletes on the next run, for good.** There is no preview and no undo; the nightly encrypted
+  dump (§4) is the only way back. Lengthening a period restores nothing — what is gone is gone.
+* **A new purge schedule applies from the run after next.** The purge already scheduled keeps the time it was given
+  when the previous run finished, so a cron changed at 10:00 does not move tonight's 02:30 run.
+* The Settings page asks for confirmation before saving a shortened period while retention is switched on.
 
 ---
 
@@ -195,6 +219,24 @@ Schema rules: the schema changes only through Flyway migrations in `db/migration
 
 Rollback: restore the pre-upgrade backup and reinstall the previous JAR together. Migrations are not reversed in place.
 
+> **This release (V9):** `V9__settings_hidden_per_admin` adds the empty table behind the Settings page's
+> **Hidden** view. No data changes and nothing moves: every administrator still sees the whole page, which now
+> opens on **Common** with **All** beside it. Nothing to do, and nothing to tell the NOC beyond where the rest
+> of the parameters are.
+>
+> **This release (V8):** *Online* and *History* now mean how the entry arrived, not which code path stored it, so
+> `V8__log_online_from_live_window` re-classifies stored rows by the same rule (using each row's `created_at` as
+> its arrival time). Rows already marked history keep it. After the upgrade the Logs page's *Online* mode shows
+> what arrived as it happened, and anything back-filled moves to *History*: tell the NOC, because a saved view or
+> habit that assumed *Online* meant "everything the watcher stored" will show fewer rows.
+>
+> **This release (V7):** the channel of a log line is now the channel its transaction came in through, not the
+> channel of the node that wrote the line, so `V7__log_channel_from_trace` rewrites one row per stored transactional
+> entry. On a large `logs` table it is the slow step of step 4 — upgrade in a maintenance window, and expect start-up
+> to wait for it. Nothing is lost if it is interrupted: it is re-runnable and the next start carries on.
+> Afterwards, check that the channel on each node profile (§5.4) names a way customers reach the bank; a node that
+> only relays, such as the ESB, should have none.
+
 ---
 
 ## 9. Troubleshooting
@@ -210,9 +252,12 @@ Rollback: restore the pre-upgrade backup and reinstall the previous JAR together
 | Health `ingestion` DOWN | Spool folder not writable or full disk | Fix permissions or space |
 | Files stay in `incoming/` | Still being written (mtime changes), node sub-folder not a registered node, unsupported extension | Check the file and node name; see `nib-monitor.log` |
 | Many *skipped* lines | Wrong log format configured for the node | Edit the node's log format; re-deliver the file |
-| Upload "queue full" | Many large uploads waiting | Wait, or raise `NIB_INGESTION_MAX_QUEUED` / `nib.ingestion.workers` |
+| Upload "queue full" | Many large uploads waiting | Wait, or raise the upload queue depth in Settings → Ingestion (more workers needs `NIB_INGESTION_WORKERS` and a restart) |
 | Slow Logs page | Search for a very common word, or undersized buffer pool | Narrow the search; size MySQL (§5.4) |
-| E-mail never arrives | `NIB_ALERT_EMAIL_ENABLED=false`, relay unreachable, STARTTLS refused | The alert shows the dispatch error; check SMTP settings and firewall |
-| Users locked out | 5 failed attempts in 15 minutes | Wait 15 minutes, or an admin resets the password (clears the lock) |
+| E-mail never arrives | E-mail switched off in Settings → Alert e-mail, relay unreachable, STARTTLS refused | The alert shows the dispatch error; check the setting, the SMTP host variables and the firewall |
+| One user locked out | More failed attempts than Settings → Sign-in allows, inside the lockout window | Staff page: **Unlock** on their row — the password is unchanged. The lock also lapses on its own, the lockout duration after the last failure |
+| Nobody on one address can sign in | The per-address limit caught staff who share a gateway, or a spraying attempt | An administrator **who is already signed in** uses Staff → **Clear lockouts**; then raise *Failed sign-ins per address* in Settings. If no administrator holds a session, the lock must lapse — up to the lockout duration |
+| A parameter is missing from Settings | The page opens on **Common**, or that administrator hid it | Switch to **All**; if it is not there either, open **Hidden** and press **Show**. Hiding is per administrator, so a colleague's page is unaffected and no value ever changed |
+| `/actuator/health` DOWN right after a settings change | *Minimum free disk* was set above the space actually free, which marks ingestion unhealthy at once | Lower it in Settings → Ingestion; the page warns before saving such a value |
 | Everyone signed out | `NIB_JWT_SECRET` changed, or service restarted with a new secret | Expected; sign in again |
 | Client IP in the audit is `127.0.0.1` | `NIB_FORWARD_HEADERS_STRATEGY` not `native` | Set it and restart |

@@ -210,7 +210,9 @@ class LogApiTest extends AbstractIntegrationTest {
             ingestPipe(TX_A_LINE, true);
             ingestPipe(TX_B_LINE, true);                       // ERROR -> 1 alert
             ingestPipe(INFRA_LINE, false);
-            ingestPipe("2026-10-01 10:00:09 | CRITICAL | nib-superapp-srv01 | Core | ledger down", false); // -> 1 alert
+            // Stored as history (a declared archive): counted on the tickers, but it pages nobody — the failure
+            // is over by the time the file arrives, and a back-filled month would otherwise raise a thousand alerts
+            ingestPipe("2026-10-01 10:00:09 | CRITICAL | nib-superapp-srv01 | Core | ledger down", false);
             ingest(WSO2_INFRA, "XML_BRACKETED", "nib-wso2-esb01", false);
 
             JsonNode s = body(mvc.perform(get("/api/logs/stats").with(as("taye"))).andExpect(status().isOk()).andReturn());
@@ -221,7 +223,7 @@ class LogApiTest extends AbstractIntegrationTest {
             assertEquals(1, s.get("criticalCount").asInt());
             assertEquals(2, s.get("onlineCount").asInt());
             assertEquals(3, s.get("historicalCount").asInt());
-            assertEquals(2, s.get("activeAlerts").asInt());
+            assertEquals(1, s.get("activeAlerts").asInt(), "only the live ERROR alerts; the historical CRITICAL does not");
         }
 
         @Test

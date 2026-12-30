@@ -24,6 +24,24 @@ public final class PayloadFieldExtractor {
     /** Correlation ids that are only a transaction key when they hold a T24 FT reference. */
     private static final Pattern REQUEST_ID = Pattern.compile("\"(?:requestId|correlationId)\"\\s*:\\s*\"([A-Za-z0-9_.:;-]{3,100})\"");
     private static final Pattern IPS_MSG = Pattern.compile("<" + NS + "(?:MsgId|OrgnlMsgId|BizMsgIdr)>\\s*([^<\\s]{1,100})\\s*</");
+
+    /**
+     * The customer-facing channel a transaction came in through (USSD, the mobile app, an ATM, an agent …), when
+     * the node writes one into the entry. A line that carries its own channel is more specific than the channel
+     * configured on the node, which is the same for every entry that node delivers.
+     */
+    private static final Pattern CHANNEL_TAG = Pattern.compile(
+        "<" + NS + "(?:Channel|ChannelId|ChannelCode|ChannelType|ChnlTp|DlvryChanl)>\\s*([A-Za-z0-9_ -]{2,50})\\s*</");
+    private static final Pattern CHANNEL_JSON = Pattern.compile(
+        "\"(?:channel|channelId|channelCode|channelType|sourceChannel|deliveryChannel|initiatingChannel)\"\\s*:\\s*\"([A-Za-z0-9_ -]{2,50})\"");
+    /**
+     * Plain-text forms such as {@code Channel: USSD}, {@code channel=MOBILE_APP} or {@code [CHANNEL=ATM]}.
+     * One word only: in running text there is nothing to mark where the value ends, so
+     * {@code channel: internet banking failed} must not swallow the rest of the sentence. A multi-word channel
+     * has to come from an element or a JSON key, where the value has a boundary.
+     */
+    private static final Pattern CHANNEL_TEXT = Pattern.compile(
+        "(?i)\\bchannel\\s*[:=]\\s*\\[?([A-Za-z0-9_-]{2,50})");
     private static final Pattern TX_STATUS = Pattern.compile("<" + NS + "(?:TxSts|GrpSts)>\\s*([A-Za-z]{4})\\s*</");
     private static final Pattern JSON_STATUS = Pattern.compile("\"(?:txStatus|transactionStatus|status)\"\\s*:\\s*\"([A-Za-z_]{2,20})\"");
     private static final Pattern RESPONSE_CODE = Pattern.compile(
@@ -70,6 +88,33 @@ public final class PayloadFieldExtractor {
     }
 
     /** HTML-escaped payloads (WSO2 logs messages as &lt;...&gt;) are unescaped before matching. */
+    /**
+     * The channel code in this entry, normalised the way node channels are written: upper case, words joined with
+     * underscores, letters, digits and underscores only ({@code Mobile App} and {@code mobile-app} both become
+     * {@code MOBILE_APP}). Null when the text names no channel or names one that is not a code.
+     */
+    static String channel(String text, boolean xml, boolean json) {
+        String raw = null;
+        if (xml) {
+            raw = first(CHANNEL_TAG, text);
+        }
+        if (raw == null && json) {
+            raw = first(CHANNEL_JSON, text);
+        }
+        if (raw == null) {
+            raw = first(CHANNEL_TEXT, text);
+        }
+        return normaliseChannel(raw);
+    }
+
+    static String normaliseChannel(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String code = raw.strip().replaceAll("[\\s-]+", "_").toUpperCase(Locale.ROOT);
+        return code.matches("[A-Z0-9_]{2,50}") ? code : null;
+    }
+
     public static String unescape(String text) {
         if (text == null || text.indexOf('&') < 0) {
             return text;
@@ -93,6 +138,9 @@ public final class PayloadFieldExtractor {
         }
         if (xml && (text.contains("MsgId") || text.contains("BizMsgIdr"))) {
             setIfNull(r.getIpsMessageId(), first(IPS_MSG, text), r::setIpsMessageId);
+        }
+        if (lower.contains("channel") || lower.contains("chnltp") || lower.contains("dlvrychanl")) {
+            setIfNull(r.getChannel(), channel(text, xml, json), r::setChannel);
         }
         String isoStatus = xml && (text.contains("TxSts") || text.contains("GrpSts")) ? first(TX_STATUS, text) : null;
         if (isoStatus != null) {

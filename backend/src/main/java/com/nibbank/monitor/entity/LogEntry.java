@@ -95,7 +95,9 @@ public class LogEntry {
     private String currency = "ETB";
 
     @Column(length = 50)
-    private String channel; // SUPERAPP, WSO2_ESB, T24_CORE, ETHSWITCH
+    // How the transaction reached the bank (SUPERAPP, USSD, ATM, ETHSWITCH ...), copied onto every entry of the
+    // transaction from its first hop by TransactionCorrelationService. Null on lines without a transaction.
+    private String channel;
 
     @Column(name = "response_code", length = 20)
     private String responseCode;

@@ -19,26 +19,26 @@ export const SEARCH_IN_OPTIONS = [
   {
     value: SEARCH_IN.AUTO,
     label: 'Auto',
-    placeholder: 'Search logs / TxID...',
-    hint: 'Words search message text and service names; an ID with digits matches transaction, account or phone.',
+    placeholder: 'Search logs, TxID, account, phone...',
+    hint: 'Searches message text, service/server names, transaction IDs, accounts and phone numbers (supports partial and suffix matches).',
   },
   {
     value: SEARCH_IN.TEXT,
     label: 'Message text',
-    placeholder: 'Words in the message...',
-    hint: 'Full-text search over message text and service names (whole words and word prefixes).',
+    placeholder: 'Text, word, or suffix...',
+    hint: 'Substring search over message text, service names and server names (matches any part or suffix of a word).',
   },
   {
     value: SEARCH_IN.TRANSACTION,
     label: 'Transaction ID',
-    placeholder: 'Transaction ID or prefix...',
-    hint: 'Matches transaction IDs that start with what you type.',
+    placeholder: 'Transaction or IPS message ID...',
+    hint: 'Matches transaction IDs and IPS message IDs containing what you type (prefix, middle, or suffix).',
   },
   {
     value: SEARCH_IN.CUSTOMER,
     label: 'Account or phone',
-    placeholder: 'Full account number or phone...',
-    hint: 'Exact match on the customer account number or phone number. Results stay masked.',
+    placeholder: 'Account, phone, or suffix...',
+    hint: 'Matches customer account, creditor account, or phone number (full, partial, or suffix). Results stay masked.',
   },
 ];
 
@@ -53,7 +53,7 @@ export function formatLogTime(timestamp) {
 }
 
 export function hasMaskedPii(log) {
-  return Boolean(log?.accountNumber || log?.phoneNumber);
+  return Boolean(log?.accountNumber || log?.creditorAccount || log?.phoneNumber);
 }
 
 /** "1,234" or, when the backend capped the count, "10,000+". */

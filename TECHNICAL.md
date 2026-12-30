@@ -46,6 +46,7 @@ backend/
   src/main/resources/
     application.yml, application-dev.yml, application-prod.yml
     db/migration/mysql/   Flyway migrations (production)
+    sample-logs/<node>/*.log   Demo telemetry as files (development seeding; see its README)
   src/test/resources/db/migration/h2/   H2 mirror of every migration (tests)
 frontend/src/
   api/ auth/ layout/ pages/ components/ hooks/ state/ theme/
@@ -66,6 +67,11 @@ The schema is owned by Flyway; Hibernate runs with `ddl-auto: validate` and refu
 | `V2__performance_ingestion_jobs_integrity.sql` | PII audit triggers, `id_generators`, `ingestion_jobs`, query indexes, FULLTEXT index |
 | `V3__ingestion_profiles_and_watcher_hardening.sql` | Node ingestion profiles and status source; response code / reject reason / `updated_at` on traces, response code on hops; watcher job states, reasons, retries, append detection, archive paths and counters (no DDL on `logs`) |
 | `V4__ingestion_job_retries.sql` | `retry_of_job_id` and indexes for job relations |
+| `V5__app_settings.sql` | `app_settings`, the run-time configuration behind the Settings page |
+| `V6__log_channel_index.sql` | `idx_log_channel_ts` on `logs (channel, timestamp)` for the Logs channel filter |
+| `V7__log_channel_from_trace.sql` | Backfills `logs.channel` with the transaction's entry-point channel and clears it on non-transactional lines (one row per stored transactional entry — the slow step of the upgrade) |
+| `V8__log_online_from_live_window.sql` | Re-classifies `logs.is_online` by the live-window rule, using `created_at` as the arrival time; rows already history keep it |
+| `V9__settings_hidden_per_admin.sql` | `app_settings_hidden`, the parameters each administrator has taken off their own Settings page (no data change; every administrator sees the whole page until they hide something) |
 
 Databases that pre-date Flyway are baselined at V1 (`baseline-on-migrate`) and receive V1.1 and V2. Every MySQL migration has a same-named H2 mirror (`MigrationParityTest`).
 
@@ -83,7 +89,7 @@ Databases that pre-date Flyway are baselined at V1 (`baseline-on-migrate`) and r
 | `phone_number`, `account_number`, `creditor_account`, `debtor_name`, `creditor_name` | varchar | Customer data — stored in clear for audited unmasking, masked in every response |
 | `sender_bank`, `receiver_bank`, `ips_message_id`, `execution_status`, `remarks`, `amount` (decimal 18,2), `currency`, `channel`, `response_code`, `hop_sequence` | | Parsed business fields |
 | `message`, `exception_details`, `raw_log` | TEXT | Clipped to 16,000 characters |
-| `is_online` | bit | Live ingestion (true) vs historical sample data |
+| `is_online` | bit | How the entry arrived: live (true) when it was no older than the *Live window* plus the node's expected delivery interval when its file arrived, history (false) when it was already old, came from a node's `history/` folder, or is sample data. Decided per entry in `IngestionChunkWriter`, and the same judgement decides whether it alerts |
 | `created_at` | datetime(6) | Insert time |
 
 Indexes: `idx_log_ts_level_server (timestamp, log_level, server_name)`, `idx_log_server_ts`, `idx_log_level_ts`, `idx_log_online_level_ts (is_online, log_level, timestamp)`, `idx_log_tx_id`, `idx_log_account`, `idx_log_phone`, FULLTEXT `ft_logs_message_service (message, service_name)` built without a stopword list.
@@ -104,6 +110,10 @@ Indexes: `idx_log_ts_level_server (timestamp, log_level, server_name)`, `idx_log
 
 **`system_configs`** — `config_key` (unique), `encrypted_value` (AES-256-GCM), `description`, `is_secret`, `updated_by`, `updated_at`.
 
+**`app_settings`** (V5) — `setting_key` (unique, ≤ 120), `setting_value` (text, ≤ 500), `updated_by`, `updated_at`. The run-time configuration an administrator edits under **Settings**: alert thresholds, ingestion and watcher limits, log query bounds, sign-in lockout, session length and the retention policy. One row per key of `settings/SettingsCatalog`; nothing secret goes here (secrets stay encrypted in `system_configs`).
+
+**`app_settings_hidden`** (V9) — `username`, `setting_key`, `hidden_at`, unique on (`username`, `setting_key`). One row per parameter one administrator has taken off their own Settings page. A view preference only: the value is untouched, the services that read it are unaffected, and nobody else's page changes. `username` is text, not a foreign key — accounts are deleted softly, so there is nothing to cascade, and a row left by an account that is gone hides nothing from anyone.
+
 **`ingestion_jobs`** — `source` (UPLOAD/WATCHER), `status` (CLAIMING/QUEUED/RUNNING/RETRYING/COMPLETED/FAILED/REJECTED/DUPLICATE), `reason_code`, `file_name` (display only), `server_name` (null for unattributed files), `log_format`, `is_online`, `checksum_sha256` (content SHA-256), `spool_path` / `archive_path` (server paths, never exposed), `source_path` (relative to the watch folder), `total_bytes`, `processed_bytes` (exact byte offset of the last committed entry boundary), `lines_read`, `start_offset`, `prefix_length` / `prefix_sha256` (append detection), `ingested_count`, `filtered_count`, `skipped_count`, `redacted_count`, `future_dated_count`, `historical_error_count`, `attempts`, `next_retry_at`, `duplicate_of_job_id`, `extends_job_id`, `retry_of_job_id`, `error_message`, `created_by`, `created_at`, `started_at`, `finished_at`, `updated_at`.
 
 **`id_generators`** — `gen_name`, `next_val`: pooled key blocks of 500 for `logs`, `transaction_traces`, `transaction_hops`, `alerts` (`entity/IdBlocks.java`). Seeds are placed at least 1,001 above the existing maximum key.
@@ -123,6 +133,12 @@ Indexes: `idx_log_ts_level_server (timestamp, log_level, server_name)`, `idx_log
 * An entry starts with a time stamp at the beginning of a line; following lines belong to it (`LogEntryAssembler`).
 * `LogParserRegistry.forFormat` returns the node's parser only — no fallback to another format.
 * The server written in a line is ignored: the file's node is authoritative (server, IP, channel from the profile).
+* **Channel** belongs to the transaction, not to the node. Each line proposes one — a channel named in the payload
+  (`<Channel>`, `"channel"`, `Channel: …`, normalised to `[A-Z0-9_]`), else the node's configured channel — and
+  `TransactionCorrelationService` then gives every entry of the transaction the channel of its earliest hop, the
+  same value `transaction_traces.channel` holds. A line with no transaction reference stores no channel. When a hop
+  that arrives later turns out to be the earliest, the rows already stored for that transaction are re-stamped
+  (`LogEntryRepository.applyChannelToTransaction`, served by `idx_log_tx_id`).
 * `PayloadFieldExtractor` (all formats): transaction reference (T24 FT reference preferred — `nibTransactionNumber`, `OrgnlTxId`, `EndToEndId`, `requestId` — then explicit ids, then `TX-…`), IPS message ID, ISO 20022 status and reject reason (`StsRsnInf/Rsn` + `AddtlInf`), response codes (`ResponseCode`, `resultCode`, `resultcode = …`), amounts (sign and separators kept), currency, accounts, phone, names, banks, remittance text.
 * Time stamps: `yyyy-MM-dd[ T]HH:mm:ss[.,]fraction` with optional `Z`/offset; zone-less values are read in the node's time zone. An entry without a readable time stamp is skipped (`UNPARSEABLE_TIMESTAMP`), never stamped "now".
 
@@ -142,14 +158,14 @@ Indexes: `idx_log_ts_level_server (timestamp, log_level, server_name)`, `idx_log
 ### 4.3 Jobs (`service/ingestion`, `service/watcher`)
 
 * **Upload:** the multipart stream is copied to `NIB_INGESTION_SPOOL_DIR/upload-<uuid>.part` (POSIX mode 600), fingerprinted (content SHA-256 and prefix digests), registered under the node's row lock (`IngestionJobRegistry`: duplicate → `409`; queue full → `503`; continues a failed or shorter earlier delivery when the content matches) and queued. The spool file is deleted when the job ends.
-* **Watcher** (`ScheduledLogWatcher`): lists the watch folders without following links, waits until files are stable, routes them (`NodeRouter`), inspects them (`FileInspector`), and registers them the same way; the file is moved atomically into `processing/<node>/<job>_<name>` and the job queued. See [docs/OPERATIONS.md](docs/OPERATIONS.md).
+* **Watcher** (`ScheduledLogWatcher`): lists the watch folders without following links, waits until files are stable, routes them (`NodeRouter`), inspects them (`FileInspector`), and registers them the same way; the file is moved atomically into `processing/<node>/<job>_<name>` and the job queued. A file below `<node>/history/` is claimed with `is_online = false`, so every entry of it is stored as history whatever its time stamps say. See [docs/OPERATIONS.md](docs/OPERATIONS.md).
 * **Dispatcher** (`IngestionDispatcher`): QUEUED and due RETRYING jobs run on `nib.ingestion.workers` threads (default 3), at most one per node; RUNNING jobs not running on this instance are re-queued (all at start-up).
 * **Runner** (`IngestionJobRunner`): COMPLETED / REJECTED / RETRYING (back-off 30 s doubling to 30 min) / FAILED after 8 attempts; archives watcher files to `processed|failed|rejected/<node>/`; alerts on watcher failures and rejections; one back-fill summary alert per job.
 * **Retry** (`IngestionRetryService`): failed or fixable rejected folder deliveries only, from their own archive, as a new job (`retry_of_job_id`) that continues where the old one stopped.
 
 ### 4.4 Correlation and latency
 
-For each entry with a transaction reference: find or create the trace (case-insensitive), enrich empty trace fields, keep the decisive response code and the first reject reason, add or extend the hop for (node, service) — a hop spans from its earliest to its latest entry. After the chunk: rank hops by their first entry (pipeline order breaks ties), recompute timings, derive hop and trace status with `TraceStatusEvaluator` (failure code → FAILED; success code → SUCCESS; ERROR hop → FAILED; final hop → SUCCESS; else IN_PROGRESS) and set `updated_at`. `TraceTimeoutService` (every 60 s) marks IN_PROGRESS traces without new evidence for `nib.transactions.timeout-minutes` as TIMED_OUT.
+For each entry with a transaction reference: find or create the trace (case-insensitive), enrich empty trace fields, keep the decisive response code and the first reject reason, add or extend the hop for (node, service) — a hop spans from its earliest to its latest entry. After the chunk: rank hops by their first entry (pipeline order breaks ties), recompute timings, derive hop and trace status with `TraceStatusEvaluator` (failure code → FAILED; success code → SUCCESS; ERROR hop → FAILED; final hop → SUCCESS; else IN_PROGRESS) and set `updated_at`. `TraceTimeoutService` (every 60 s) marks IN_PROGRESS traces without new evidence for the configured transaction time-out (Settings → Transactions & nodes) as TIMED_OUT.
 
 ```
 hops ordered by request_timestamp (first line)
@@ -176,7 +192,7 @@ No default values or minimum floors are applied.
 Boolean-mode operators in user input are stripped. Look-ups that compare customer identifiers write `PII_LOOKUP` to the security audit log. On H2 the FULLTEXT predicate is emulated by the `FTS_MATCH` alias (tests only).
 
 ### 5.2 Capped totals
-`GET /api/logs` returns an exact `totalItems` up to `nib.logs.count-cap` (10,000). Beyond it the count stops, `totalItems` = 10,000 and `totalCapped: true` (UI shows "10,000+").
+`GET /api/logs` returns an exact `totalItems` up to the configured count cap (Settings → Logs & export, 10,000). Beyond it the count stops, `totalItems` = 10,000 and `totalCapped: true` (UI shows "10,000+").
 
 ### 5.3 Statistics
 * `/api/logs/stats`: one `GROUP BY log_level, is_online` query; `/api/transactions/stats`: one `GROUP BY status` query plus average latency (24 h) and hop count.
@@ -206,7 +222,8 @@ While `passwordChangeRequired` is true every other endpoint returns `403 PASSWOR
 ### 6.2 Logs and ingestion
 | Method | Path | Permission | Notes |
 | :--- | :--- | :--- | :--- |
-| GET | `/api/logs` | LOGS_VIEW | Filters `serverName`, `logLevel`, `isOnline`, `businessOnly`, `search` (≤ 200 chars), `searchIn`; `sortBy` ∈ timestamp, logLevel, serverName, serviceName, transactionId, id; `direction`. Returns `{logs, currentPage, totalItems, totalPages, totalCapped}` |
+| GET | `/api/logs/channels` | LOGS_VIEW | Channel codes for the filter: those configured on nodes plus those read from stored entries, sorted |
+| GET | `/api/logs` | LOGS_VIEW | Filters `serverName`, `logLevel`, `isOnline`, `businessOnly`, `channel` (code, case-insensitive), `from` / `to` (date range, both ends inclusive — a plain date `2026-09-25` covers that whole day, a date and time `2026-09-25T09:30` is taken as written; 400 on an unreadable value or a range that ends before it starts), `search` (≤ 200 chars), `searchIn`; `sortBy` ∈ timestamp, logLevel, serverName, serviceName, transactionId, id; `direction`. Returns `{logs, currentPage, totalItems, totalPages, totalCapped}` |
 | GET | `/api/logs/{id}` | LOGS_VIEW | Masked entry |
 | POST | `/api/logs/{id}/unmask` | PII_DECRYPT | `{justification}` 10–500 chars → clear values; audited |
 | GET | `/api/logs/export` | LOGS_EXPORT | Same filters; CSV attachment, headers `X-Export-Rows`, `X-Export-Truncated` |
@@ -261,11 +278,16 @@ Node names match `^[a-z0-9][a-z0-9-]{2,63}$` and cannot be renamed.
 | GET/POST | `/api/users` | ADMIN | Create: `{username, password, fullName, email, department, roles}`; password policy enforced; account must change password at first login |
 | GET/PUT/DELETE | `/api/users/{id}` | ADMIN | Edit profile; delete = soft delete (self and last admin protected) |
 | PUT | `/api/users/{id}/status`, `/{id}/roles`, `/{id}/password` | ADMIN | Enable/disable, roles, reset password (revokes tokens, forces change) |
+| POST | `/api/users/{id}/unlock` | ADMIN | Clears one account's sign-in lockout; the password is unchanged. Audited as `USER_UNLOCKED` |
+| POST | `/api/users/lockouts/clear` | ADMIN | Clears every lockout, accounts **and** client addresses; answers `{cleared}`. The only way to release a throttled address. Audited as `LOGIN_LOCKOUTS_CLEARED` |
 | GET/POST | `/api/roles`, GET `/api/roles/permissions` | ADMIN | Role names `ROLE_[A-Z0-9_]{2,45}` |
 | PUT/DELETE | `/api/roles/{id}` | ADMIN | Built-in roles cannot be deleted; ROLE_ADMIN permissions are fixed; 409 while assigned |
 | GET | `/api/audit/pii` | PII_DECRYPT | `operator`, `recordId`, `from`, `to` (ISO dates) |
 | GET | `/api/admin/retention` | ADMIN | Policy and last run |
 | POST | `/api/admin/retention/run` | ADMIN | 409 when retention is disabled or already running |
+| GET | `/api/admin/settings` | ADMIN | `{total, groups: [{id, label, description, settings: [{key, label, description, type, value, defaultValue, min, max, unit, updatedAt, updatedBy}]}], context: {diskFreeBytes}}`; `type` is `BOOLEAN`, `INTEGER`, `LONG`, `TEXT`, `EMAIL`, `EMAIL_LIST` or `CRON`. `context.diskFreeBytes` is the smallest free space the monitor can see, so the page can warn before a low-disk floor is set above it |
+| PUT | `/api/admin/settings` | ADMIN | `{values: {key: value}}` — validated as one change (400 names the offending setting and stores nothing); the answer adds `changed: [keys]`. Applies without a restart; written to the security audit log as `SETTING_CHANGED` |
+| POST | `/api/admin/settings/reset` | ADMIN | Restores every shipped default |
 
 ### 6.7 Assistant — `/api/chat` (CHAT_ACCESS)
 `POST {query}` (≤ 500 chars) → `{type, reply, data}`. Types: `GREETING`, `TRANSACTION_TRACE`, `TRACE_NOT_FOUND`, `SERVERS_STATUS`, `ERROR_LOGS`, `NO_ERRORS`, `ALERTS`, `NO_ALERTS`, `INCIDENTS`, `STATS_SUMMARY`, `CODE_EXPLANATION` (ISO 8583 response codes, ISO 20022 status and reason codes), `HELP`, `GENERIC_SEARCH`. Replies are PII-masked.
@@ -282,7 +304,9 @@ Node names match `^[a-z0-9][a-z0-9-]{2,63}$` and cannot be renamed.
 
 ## 7. Configuration
 
-All settings live in `application.yml`; secrets and site values come from environment variables (full list in [docs/GO_LIVE_RUNBOOK.md](docs/GO_LIVE_RUNBOOK.md) and `deploy/systemd/nib-monitor.env.example`).
+Configuration comes from two places.
+
+**`application.yml`** holds what belongs to the host and its secrets — values that cannot change while the process runs. Secrets and site values come from environment variables (full list in [docs/GO_LIVE_RUNBOOK.md](docs/GO_LIVE_RUNBOOK.md) and `deploy/systemd/nib-monitor.env.example`).
 
 | Key | Default | Purpose |
 | :--- | :--- | :--- |
@@ -291,26 +315,41 @@ All settings live in `application.yml`; secrets and site values come from enviro
 | `spring.jpa.properties.hibernate.jdbc.batch_size` | 500 | Insert batching |
 | `spring.datasource.hikari.maximum-pool-size` / `minimum-idle` | 15 / 3 | |
 | `spring.servlet.multipart.max-file-size` | 50MB | |
-| `nib.security.jwt.expiration-ms` | 86400000 | 24 h |
-| `nib.security.login.*` | 5 per user, 50 per IP, 15 min window, 15 min lock | |
-| `nib.log.watcher.directories` | `./data/logs/watch/incoming` | `NIB_LOG_WATCHER_DIRS` |
-| `nib.log.watcher.interval-ms` / `stable-scans` / `min-stable-ms` / `max-depth` | 3000 / 2 / 5000 / 4 | File stability and folder depth below a node folder |
-| `nib.log.watcher.max-file-bytes` / `gzip-max-ratio` / `node-folder-permissions` | 5 GiB / 200 / `rwxrwx---` | `NIB_WATCHER_MAX_FILE_BYTES`, `NIB_WATCHER_NODE_FOLDER_PERMISSIONS` |
-| `nib.ingestion.chunk-size` / `workers` / `dispatch-interval-ms` / `max-queued-uploads` / `spool-dir` / `min-free-bytes` | 500 / 3 / 2000 / 20 / `./data/spool` / 2 GiB | `NIB_INGESTION_WORKERS`, `NIB_INGESTION_MIN_FREE_BYTES` |
-| `nib.ingestion.max-line-bytes` / `max-entry-lines` / `max-entry-chars` | 1 MiB / 1000 / 262144 | Entry limits |
+| `nib.security.jwt.secret` / `nib.security.aes.master-key` | — | `NIB_JWT_SECRET`, `NIB_AES_MASTER_KEY`; the application refuses to start without them |
+| `nib.security.cors.allowed-origins` | empty (same origin) | `NIB_CORS_ALLOWED_ORIGINS` |
+| `nib.log.watcher.directories` | `./data/logs/watch/incoming` | `NIB_LOG_WATCHER_DIRS`; the folder layout is created on these at start-up |
+| `nib.log.watcher.interval-ms` / `node-folder-permissions` | 3000 / `rwxrwx---` | Scan cadence (`@Scheduled`) and permissions of new node folders |
+| `nib.ingestion.workers` / `dispatch-interval-ms` / `spool-dir` | 3 / 2000 / `./data/spool` | Fixed thread pool and its tick; private spool for uploads |
 | `nib.time.zone` | server zone | `NIB_TIME_ZONE`: zone of stored timestamps |
-| `nib.transactions.timeout-minutes` | 15 | `NIB_TRANSACTION_TIMEOUT_MINUTES`; 0 = never TIMED_OUT |
-| `nib.alerts.live-window-minutes` | 15 | `NIB_ALERT_LIVE_WINDOW_MINUTES`; plus the node's delivery interval; 0 = every entry is live |
-| `nib.nodes.recovery-quiet-minutes` | 30 | `NIB_NODE_RECOVERY_QUIET_MINUTES`; 0 = no automatic recovery |
 | `spring.task.scheduling.pool.size` | 4 | Rules, time-outs, retention and the watcher run independently |
-| `nib.logs.count-cap` | 10000 | Exact totals limit |
-| `nib.export.max-rows` | 10000 | CSV cap |
-| `nib.cache.stats-ttl` | 5s | Dashboard aggregates |
+| `nib.alerts.rules.interval-ms` / `initial-delay-ms` | 60000 / 30000 | How often the rules are evaluated (the thresholds are settings) |
+| `nib.transactions.timeout-check-ms` | 60000 | How often stalled transactions are looked for (the time-out is a setting) |
+| `nib.cache.stats-ttl` | 5s | Dashboard aggregates; the cache is built at start-up |
 | `nib.stats.reconcile-interval-ms` | 600000 | Node counter reconciliation |
-| `nib.alerts.rules.*` | enabled, 60 s interval, burst 5 / 60 s, latency 3500 ms, cooldown 15 min, silence 0 (off), stuck file 30 min | |
-| `nib.alerts.email.*` | disabled | SMTP via `spring.mail.*` (STARTTLS required) |
-| `nib.retention.*` | disabled; logs 180 d, traces 180 d, alerts 365 d, archived deliveries 30 d (`archive-days`; never `failed/`), batch 5000, cron `0 30 2 * * *` | |
+| `nib.alerts.email.smtp-password` | — | `NIB_SMTP_PASSWORD`; encrypted into `system_configs` on the first start |
 | `nib.features.simulation-enabled` | false | |
+
+**`app_settings` (the Settings page)** holds every operational parameter. `SettingsService` reads them when they are used, so a change applies to the next rule evaluation, request or ingestion chunk — no restart — and `SETTING_CHANGED` goes to the security audit log. Each key is the property it replaced without the `nib.` prefix; on the first start after the upgrade it is seeded once from that property (or the environment variable an earlier release used) and the database owns it from then on.
+
+| Group | Settings (default) |
+| :--- | :--- |
+| Alert rules | `alerts.rules.enabled` (true), `alerts.live-window-minutes` (15; plus the node's delivery interval, 0 = every entry is live), `burst-threshold` (5) / `window-seconds` (60), `latency-threshold-ms` (3500), `cooldown-minutes` (15), `silence-minutes` (0 = off), `stuck-file-minutes` (30) |
+| Alert e-mail | `alerts.email.enabled` (false), `auto-dispatch-critical` (false), `from` (`alerts@nibbank.et`), `to` (`operations@nibbank.et`, comma-separated) |
+| Transactions & nodes | `transactions.timeout-minutes` (15; 0 = never TIMED_OUT), `nodes.recovery-quiet-minutes` (30; 0 = no automatic recovery) |
+| Ingestion | `ingestion.chunk-size` (500), `max-queued-uploads` (20), `min-free-bytes` (2 GiB), `max-line-bytes` (1 MiB), `max-entry-lines` (1000), `max-entry-chars` (262144), `stale-running-minutes` (10) |
+| Folder watcher | `log.watcher.stable-scans` (2), `min-stable-ms` (5000), `max-depth` (4), `max-file-bytes` (5 GiB), `gzip-max-ratio` (200) |
+| Logs & export | `logs.count-cap` (10000), `logs.query-timeout-ms` (10000), `export.max-rows` (10000) |
+| Sign-in & sessions | `security.login.max-attempts-per-user` (5) / `per-ip` (50), `window-minutes` (15), `lock-minutes` (15), `security.jwt.expiration-ms` (86400000 = 24 h) |
+| Data retention | `retention.enabled` (false), `logs-days` (180), `traces-days` (180), `alerts-days` (365), `archive-days` (30; never `failed/`), `batch-size` (5000), `cron` (`0 30 2 * * *`) |
+
+**What the page shows.** Thirty-eight parameters is a long page, and most of them are commissioning values. Two things narrow it, and neither changes a value or any behaviour:
+
+- **Common** — the view the page opens on: the seventeen parameters operations comes back to (alert thresholds and recipients, the transaction time-out and node recovery, the low-disk floor, the export limit, the sign-in lockout and session length, whether data is deleted and how long log entries are kept). It is a property of the parameter, marked in `settings/SettingsCatalog` (`COMMON`) and carried on each `SettingDTO` as `common`, so it is the same for everyone. **All** has every parameter, one click away — never behind a search.
+- **Hidden** — per administrator, stored in `app_settings_hidden` and carried as `hidden` on each `SettingDTO`. `PUT /api/admin/settings/hidden` takes `{"keys": [...]}`, the *complete* set rather than a delta, so the call is idempotent; an empty list shows everything again, and a key outside the catalogue is refused with 400 without storing anything. A hidden parameter is still listed by `GET /api/admin/settings` (the Hidden view has to be able to offer it back) but the page will not edit it until it is shown again, and hiding one puts any unsaved edit of it back to the stored value.
+
+Hiding is not `SETTING_CHANGED`: nothing about the running system changed, so it is an ordinary application log line, not a security-audit entry.
+
+Every value is validated against the catalogue (type and range) before it is stored, in the API and again in the page, so an unusable combination cannot be saved.
 
 Profiles: `dev` (local MySQL, demo personas, development secrets, simulation on), `test` (H2, Flyway H2 mirror), `prod` (secrets from environment, no demo data). `ProductionSafetyValidator` refuses to start a non-dev/test profile with development secrets, demo seeding, a schema-mutating `ddl-auto`, or `flyway.clean` enabled.
 

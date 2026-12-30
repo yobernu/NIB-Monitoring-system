@@ -4,6 +4,8 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 
 /**
  * A delivered file is ingested only when it has stopped changing: the same size and modification time over at
@@ -16,13 +18,26 @@ public final class FileStabilityTracker {
     private record Observation(long size, long mtime, long since, int scans, long firstSeen) {
     }
 
-    private final int stableScans;
-    private final long minStableMs;
+    /** Both are read per scan: an administrator may change them on the settings page while the watcher runs. */
+    private final IntSupplier stableScans;
+    private final LongSupplier minStableMs;
     private final Map<Path, Observation> seen = new HashMap<>();
 
     public FileStabilityTracker(int stableScans, long minStableMs) {
-        this.stableScans = Math.max(1, stableScans);
-        this.minStableMs = Math.max(0, minStableMs);
+        this(() -> stableScans, () -> minStableMs);
+    }
+
+    public FileStabilityTracker(IntSupplier stableScans, LongSupplier minStableMs) {
+        this.stableScans = stableScans;
+        this.minStableMs = minStableMs;
+    }
+
+    private int stableScans() {
+        return Math.max(1, stableScans.getAsInt());
+    }
+
+    private long minStableMs() {
+        return Math.max(0, minStableMs.getAsLong());
     }
 
     /** Records one observation; true once the file has been unchanged long enough. */
@@ -33,7 +48,7 @@ public final class FileStabilityTracker {
             ? new Observation(size, mtime, previous.since(), previous.scans() + 1, firstSeen)
             : new Observation(size, mtime, nowMs, 1, firstSeen);
         seen.put(file, next);
-        return next.scans() >= stableScans && nowMs - next.since() >= minStableMs;
+        return next.scans() >= stableScans() && nowMs - next.since() >= minStableMs();
     }
 
     /** Forgets files that were not listed in the last scan (claimed, moved or deleted). */
@@ -53,6 +68,7 @@ public final class FileStabilityTracker {
 
     /** Files seen but not yet stable (for the ingestion status view). */
     public int pending() {
-        return (int) seen.values().stream().filter(o -> o.scans() < stableScans).count();
+        int required = stableScans();
+        return (int) seen.values().stream().filter(o -> o.scans() < required).count();
     }
 }

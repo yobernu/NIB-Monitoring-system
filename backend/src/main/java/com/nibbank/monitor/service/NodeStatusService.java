@@ -1,9 +1,10 @@
 package com.nibbank.monitor.service;
 
 import com.nibbank.monitor.repository.ServerNodeRepository;
+import com.nibbank.monitor.settings.SettingKeys;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -11,10 +12,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.function.IntSupplier;
 
 /**
  * A node degraded automatically (by a live CRITICAL entry) returns to ONLINE once it has produced no live CRITICAL
- * entry for {@code nib.nodes.recovery-quiet-minutes}. A status set by an operator is never changed here.
+ * entry for the configured quiet period (settings page, "Node auto-recovery"). A status set by an operator is
+ * never changed here.
  */
 @Service
 public class NodeStatusService {
@@ -23,11 +26,20 @@ public class NodeStatusService {
 
     private final ServerNodeRepository nodes;
     private final Clock clock;
-    private final int quietMinutes;
+    private final IntSupplier quietMinutes;
     private final TransactionTemplate tx;
 
-    public NodeStatusService(ServerNodeRepository nodes, Clock clock,
-                             @Value("${nib.nodes.recovery-quiet-minutes:30}") int quietMinutes, TransactionTemplate tx) {
+    @Autowired
+    public NodeStatusService(ServerNodeRepository nodes, Clock clock, SettingsService settings, TransactionTemplate tx) {
+        this(nodes, clock, () -> settings.integer(SettingKeys.NODE_RECOVERY_QUIET_MINUTES), tx);
+    }
+
+    /** Fixed quiet period (tests). */
+    public NodeStatusService(ServerNodeRepository nodes, Clock clock, int quietMinutes, TransactionTemplate tx) {
+        this(nodes, clock, () -> quietMinutes, tx);
+    }
+
+    private NodeStatusService(ServerNodeRepository nodes, Clock clock, IntSupplier quietMinutes, TransactionTemplate tx) {
         this.nodes = nodes;
         this.clock = clock;
         this.quietMinutes = quietMinutes;
@@ -40,7 +52,8 @@ public class NodeStatusService {
             // explicit transaction: a call to this bean's own @Transactional method would bypass the proxy
             Integer n = tx.execute(status -> recover());
             if (n != null && n > 0) {
-                log.info("{} automatically degraded node(s) returned to ONLINE after {} quiet minutes", n, quietMinutes);
+                log.info("{} automatically degraded node(s) returned to ONLINE after {} quiet minutes",
+                    n, quietMinutes.getAsInt());
             }
         } catch (Exception e) {
             log.error("Node auto-recovery check failed", e);
@@ -49,10 +62,11 @@ public class NodeStatusService {
 
     @Transactional
     public int recover() {
-        if (quietMinutes <= 0) {
+        int quiet = quietMinutes.getAsInt();
+        if (quiet <= 0) {
             return 0;
         }
         LocalDateTime now = LocalDateTime.now(clock);
-        return nodes.recoverAutoDegraded(now.minusMinutes(quietMinutes), now);
+        return nodes.recoverAutoDegraded(now.minusMinutes(quiet), now);
     }
 }

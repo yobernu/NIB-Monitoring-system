@@ -42,6 +42,11 @@ Version 1.0.0 — **pre-production, pending UAT sign-off** (see `docs/UAT_PLAN.m
 
 `mvn spring-boot:run` activates the `dev` profile automatically: local MySQL (`root/root` unless overridden), public development secrets, demo personas, simulation enabled, CORS for the Vite dev server, and the API documentation at `/docs` (OpenAPI JSON at `/v3/api-docs`; also available on UAT with `SPRING_PROFILES_ACTIVE=prod,uat`, never in production).
 
+With `NIB_BOOTSTRAP_SEED_SAMPLE_LOGS=true` and an empty `logs` table, the sample telemetry in
+`backend/src/main/resources/sample-logs/<node>/*.log` is laid out in the ingestion directory and ingested as
+history: four nodes, 1 October 2026 plus a week of history (24–30 September) to try the Logs page's date range
+on. They are files, so add a day or a node by adding a file — see the README in that folder.
+
 ```bash
 # Terminal 1: backend on :8080
 cd backend && mvn spring-boot:run
@@ -82,27 +87,33 @@ On Windows Server, run the same JAR as a service with WinSW: `deploy/windows/nib
 | `NIB_FORWARD_HEADERS_STRATEGY` | behind a proxy | `native` so audit logs record the real client IP from the bank's reverse proxy |
 | `NIB_CORS_ALLOWED_ORIGINS` | no | Empty = same-origin only (default) |
 | `NIB_LOG_WATCHER_DIRS` | no | Comma-separated watch folders (default `./data/logs/watch/incoming`); one sub-folder per node, created automatically |
-| `NIB_WATCHER_MAX_FILE_BYTES` / `NIB_WATCHER_NODE_FOLDER_PERMISSIONS` | no | Largest accepted delivery (default 5 GiB, also the decompressed limit of `.gz`) / permissions of new node folders (default `rwxrwx---`) |
-| `NIB_INGESTION_WORKERS` | no | Files ingested in parallel, at most one per node (default 3) |
-| `NIB_INGESTION_MIN_FREE_BYTES` | no | Below this free space on a watch folder or the spool: `DISK_LOW` alert and health DOWN (default 2 GiB) |
+| `NIB_WATCHER_NODE_FOLDER_PERMISSIONS` | no | Permissions of new node folders (default `rwxrwx---`) |
+| `NIB_INGESTION_WORKERS` | no | Files ingested in parallel, at most one per node (default 3); a fixed thread pool, so changing it needs a restart |
+| `NIB_INGESTION_SPOOL_DIR` | no | Private working copies of uploaded files while they are ingested (default `./data/spool`); deleted when the job ends. Put it on an encrypted volume. |
 | `NIB_TIME_ZONE` | no | Zone of stored timestamps (default: the server's zone); node time stamps are converted into it |
-| `NIB_TRANSACTION_TIMEOUT_MINUTES` | no | IN_PROGRESS transactions with nothing new for this long become TIMED_OUT (default 15; 0 = never) |
-| `NIB_ALERT_LIVE_WINDOW_MINUTES` | no | Log errors newer than this (plus the node's delivery interval) at arrival alert individually; older ones are summarised per file (default 15) |
-| `NIB_NODE_RECOVERY_QUIET_MINUTES` | no | An automatically degraded node returns to ONLINE after this many minutes without live CRITICAL entries (default 30) |
 | `NIB_SIMULATION_ENABLED` | no | Synthetic test transactions; refused at start-up in production (allowed only with the `uat` profile) |
-| `NIB_ALERT_EMAIL_ENABLED` | no | `true` to e-mail alerts (otherwise the console reports *disabled* honestly) |
-| `NIB_SMTP_HOST` / `NIB_SMTP_PORT` / `NIB_SMTP_USERNAME` / `NIB_SMTP_PASSWORD` | with e-mail | Bank SMTP relay (STARTTLS required by default). The password is stored AES-256-GCM encrypted at start-up; after that `NIB_SMTP_PASSWORD` can be removed from the env file (set it again only to rotate) |
-| `NIB_ALERT_EMAIL_TO` / `NIB_ALERT_EMAIL_FROM` | no | Default `operations@nibbank.et` / `alerts@nibbank.et` |
-| `NIB_ALERT_EMAIL_AUTO_CRITICAL` | no | `true` = rule-raised CRITICAL alerts are e-mailed automatically |
-| `NIB_ALERT_RULES_ENABLED` | no | Alert rules engine (burst > 5 errors/60 s, latency > 3500 ms, node DEGRADED/OFFLINE); default `true` |
-| `NIB_ALERT_SILENCE_MINUTES` | no | Alert when nothing arrives from a node for N minutes; `0` (default) disables. Per-node delivery intervals are set on the node |
-| `NIB_EXPORT_MAX_ROWS` | no | CSV export cap (default 10,000 rows) |
+| `NIB_SMTP_HOST` / `NIB_SMTP_PORT` / `NIB_SMTP_USERNAME` / `NIB_SMTP_PASSWORD` | with e-mail | Bank SMTP relay (STARTTLS required by default). The password is stored AES-256-GCM encrypted at start-up; after that `NIB_SMTP_PASSWORD` can be removed from the env file (set it again only to rotate). Whether alerts are e-mailed, and to whom, is a setting — see below |
 | `SPRING_FLYWAY_USER` / `SPRING_FLYWAY_PASSWORD` | recommended | Migration account `nib_migrator` (DDL + TRIGGER), used only for schema migrations at start-up |
 | `NIB_FLYWAY_REPAIR` | one start only | `true` after a failed migration has been fixed: clears the failed entry and retries. Remove it again. |
-| `NIB_INGESTION_SPOOL_DIR` | no | Private working copies of uploaded files while they are ingested (default `./data/spool`); deleted when the job ends. Put it on an encrypted volume. |
-| `NIB_INGESTION_MAX_QUEUED` | no | Uploads that may wait for ingestion before new ones get `503` (default 20) |
-| `NIB_RETENTION_ENABLED` | no | `true` to purge old telemetry nightly at 02:30 (default `false`) |
-| `NIB_RETENTION_LOGS_DAYS` / `_TRACES_DAYS` / `_ALERTS_DAYS` / `_ARCHIVE_DAYS` | with retention | Defaults 180 / 180 / 365 / 30 (archived deliveries). The PII audit ledger, incidents, users and `failed/` files are never purged. |
+
+### Settings: the parameters administrators change themselves
+
+Everything operational is configured **in the application**, under **Administration → Settings** (ROLE_ADMIN), not in the environment file. A saved change applies to the next rule evaluation, request or ingestion chunk — no restart — and is written to the security audit log.
+
+| Section | What it controls (defaults) |
+| :--- | :--- |
+| Alert rules | Rules on/off, live window 15 min, error burst > 5 per 60 s, slow transaction > 3500 ms, alert cooldown 15 min, node silence alert (off), stuck delivery 30 min |
+| Alert e-mail | E-mail on/off (off), automatic CRITICAL dispatch (off), sender and recipients |
+| Transactions & nodes | Transaction time-out 15 min (0 = never), node auto-recovery 30 min (0 = off) |
+| Ingestion | Entries per transaction 500, upload queue 20, low-disk floor 2 GiB, line and entry limits, crashed-job grace period 10 min |
+| Folder watcher | Stable scans 2, minimum stable time 5 s, folder depth 4, largest delivery 5 GiB, gzip ratio 200 |
+| Logs & export | Exact count cap 10,000, search time-out 10 s, export limit 10,000 rows |
+| Sign-in & sessions | 5 failures per account and 50 per address inside 15 min, 15 min lockout, 24 h session |
+| Data retention | Off by default; logs 180 d, transactions 180 d, acknowledged alerts 365 d, archived deliveries 30 d, purge at 02:30 |
+
+They are stored in `app_settings`, validated against a catalogue of ranges, and seeded on the first start from the `NIB_*` variable each one used to have — so an existing environment file is honoured once, and the database owns the value afterwards.
+
+The page opens on **Common** — the seventeen parameters operations comes back to — with **All** beside it for the commissioning values. An administrator can also take individual parameters off their page with the eye beside each one and bring them back from **Hidden**; that is a view preference stored per administrator (`app_settings_hidden`), so it changes no value, nothing the monitor does, and no colleague's page.
 
 **Node metrics agent.** `deploy/node-metrics-agent.sh` runs on each monitored Linux node (cron, every minute) and pushes CPU / memory / disk utilisation to the console. Give each node its own service account holding `SERVERS_MANAGE`; configuration lives in `/etc/nib-monitor/agent.env` (root-only).
 
@@ -119,6 +130,11 @@ The schema is owned by versioned migrations in `backend/src/main/resources/db/mi
 | `V2__performance_ingestion_jobs_integrity` | PII-audit triggers, pooled key blocks for batched inserts, `ingestion_jobs`, query indexes, the `FULLTEXT` index for log search |
 | `V3__ingestion_profiles_and_watcher_hardening` | Node ingestion profiles, response codes / reject reasons on transactions, watcher job states and counters (no change to `logs`) |
 | `V4__ingestion_job_retries` | Operator retries of ingestion jobs |
+| `V5__app_settings` | `app_settings`: the run-time configuration administrators edit under Settings (seeded on first start from the matching `NIB_*` variables) |
+| `V6__log_channel_index` | Index behind the Logs page's channel filter (no change to stored data) |
+| `V7__log_channel_from_trace` | Gives every stored log line its transaction's entry-point channel (and none to lines without a transaction) |
+| `V8__log_online_from_live_window` | Re-classifies Online / History by how the entry arrived (live on arrival vs back-filled) |
+| `V9__settings_hidden_per_admin` | `app_settings_hidden`: the parameters each administrator has taken off their own Settings page (empty on upgrade; no value or behaviour changes) |
 
 * **New database:** all migrations run on first start.
 * **Existing database (created by an earlier release):** on first start it is *baselined* at V1, then V1.1 and V2 run. Back up first (`mysqldump`); V2 rebuilds the `logs` table to add the full-text index, which takes about a minute per million rows.
@@ -132,7 +148,7 @@ The schema is owned by versioned migrations in `backend/src/main/resources/db/mi
 * **Uploads are asynchronous** and name their node. `POST /api/logs/upload` stores a private copy, returns `202` with a job id; progress is at `GET /api/ingestion/jobs/{id}`. The same content is never ingested twice for a node (`409 DUPLICATE_FILE`, SHA-256 of the content).
 * **Exactly-once, crash-safe.** Entries are written in chunks of 500 in one transaction together with the job's resume point (the exact byte offset after the last complete entry). After a crash or restart, unfinished jobs continue there.
 * **Search** (Logs page *Search in*): words use the MySQL full-text index over message and service name (word prefixes); an ID with digits matches a transaction-ID prefix or an exact account/phone. Look-ups by a customer identifier are written to the security audit log. Totals above 10,000 are shown as "10,000+".
-* **Retention** is opt-in (`NIB_RETENTION_ENABLED`). Admins review the policy and run a purge on **Administration → Data retention** (`GET/POST /api/admin/retention[/run]`); every run is audited.
+* **Retention** is opt-in: an administrator switches it on and sets the periods under **Administration → Settings → Data retention**, then reviews the policy and runs a purge on **Administration → Data retention** (`GET/POST /api/admin/retention[/run]`); every run is audited.
 
 **MySQL sizing.** Give InnoDB enough memory to keep the hot indexes cached: `innodb_buffer_pool_size` ≥ 2 GB per million stored log lines (the default 128 MB is far too small), keep `innodb_flush_log_at_trx_commit=1` for durability, and use `utf8mb4`.
 

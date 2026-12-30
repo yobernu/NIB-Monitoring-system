@@ -66,7 +66,7 @@ describe('TransactionLedger (FR-2.3)', () => {
     const user = userEvent.setup();
     render(<TransactionLedger onSelectTx={vi.fn()} onViewLogs={vi.fn()} />);
     await screen.findByText('TX-NIB-10001');
-    const box = screen.getByPlaceholderText(/search by transaction id/i);
+    const box = screen.getByPlaceholderText(/transaction id, ips message id/i);
 
     await user.type(box, '  TX-NIB-10003  {enter}');
     await waitFor(() => expect(transactionsApi.getTransactions).toHaveBeenLastCalledWith({ page: 0, size: 15, search: 'TX-NIB-10003' }));

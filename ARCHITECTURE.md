@@ -69,6 +69,11 @@ Per chunk, all affected traces are loaded with their hops in one query; lines ar
 ### 2.4 Alerting and incidents
 Alerts for *live* ERROR and CRITICAL entries (one per node, service and level while open) and one summary per back-filled file; scheduled rules for bursts, slow and timed-out transactions, node status, silent nodes, failed / rejected / stuck deliveries and low disk — all de-duplicated by rule key with a cooldown. A live CRITICAL degrades a node automatically; it recovers by itself, and an operator's status is never overridden. Incidents carry the workflow (status, owner, notes) and link back to their alert.
 
+### 2.4a Run-time configuration
+Operational parameters — alert thresholds, ingestion and watcher limits, log query bounds, the sign-in lockout, the session length and the retention policy — live in `app_settings` and are edited by administrators on the Settings page. `SettingsService` caches them and the services read them at the moment they are used, so a change applies to the next evaluation, request or ingestion chunk without a restart; every change is audited. The deployment configuration keeps only what belongs to the host: secrets, directories, ports, thread-pool sizes and scheduler cadences. See ADR-12.
+
+What the page *shows* is separate from what it configures, and neither narrowing changes a value or any behaviour: the catalogue marks the parameters operations revisits so the page can open on them (**Common**, the same for everyone, with **All** one click away), and `app_settings_hidden` records what each administrator has taken off their own page (**Hidden**), per administrator so that one person tidying up can never remove a control from a colleague.
+
 ### 2.5 Access control
 Stateless JWT (HS384) carries identity only. On every request the filter reloads the account, its roles and permissions and checks the token against the account's credential stamp, so disabling an account, changing roles or a password takes effect immediately and revokes old tokens.
 
@@ -83,7 +88,7 @@ React SPA with URL routing, permission-filtered navigation, lazy-loaded pages an
 | :--- | :--- |
 | Web | `*Controller`, `SpaForwardController`, `ApiExceptionHandler` (uniform errors) |
 | Security | `SecurityConfig`, `JwtAuthenticationFilter`, `JwtTokenProvider`, `LoginAttemptService`, `PasswordPolicy`, `ProductionSafetyValidator` |
-| Domain services | `LogIngestionService`, `service/ingestion` (`EntryStream`, `IngestionChunkWriter`, `IngestionJobService`, `IngestionJobRegistry`, `IngestionDispatcher`, `IngestionJobRunner`, `IngestionRetryService`, `IngestionStatusService`), `service/watcher` (`ScheduledLogWatcher`, `NodeRouter`, `FileInspector`), `TransactionCorrelationService`, `TraceStatusEvaluator`, `TraceTimeoutService`, `NodeStatusService`, `IngestionRuleService`, `RuleAlertPublisher`, `AlertingService`, `AlertRuleService`, `PiiAuditService`, `TelemetryStatsService`, `TelemetryTrendService`, `ServerStatsReconciler`, `RetentionService`, `ChatbotService`, `ResponseCodeDictionary`, `EncryptionService` |
+| Domain services | `LogIngestionService`, `service/ingestion` (`EntryStream`, `IngestionChunkWriter`, `IngestionJobService`, `IngestionJobRegistry`, `IngestionDispatcher`, `IngestionJobRunner`, `IngestionRetryService`, `IngestionStatusService`), `service/watcher` (`ScheduledLogWatcher`, `NodeRouter`, `FileInspector`), `TransactionCorrelationService`, `TraceStatusEvaluator`, `TraceTimeoutService`, `NodeStatusService`, `IngestionRuleService`, `RuleAlertPublisher`, `AlertingService`, `AlertRuleService`, `PiiAuditService`, `TelemetryStatsService`, `TelemetryTrendService`, `ServerStatsReconciler`, `RetentionService`, `ChatbotService`, `ResponseCodeDictionary`, `EncryptionService`, `SettingsService` (+ `settings/SettingsCatalog`) |
 | Persistence | Spring Data repositories, `LogEntryRepositoryImpl` (capped paging), `LogSearch`, `FullTextFunctionContributor`, Flyway migrations |
 | Frontend | `api/client`, `auth/*`, `layout/*`, `state/*` (session, telemetry), `pages/*`, `components/*` |
 
@@ -122,7 +127,10 @@ Exact totals are computed only up to 10,000 rows; dashboard aggregates are cache
 Keyword intents over live data and a static ISO 8583 / ISO 20022 dictionary. Deterministic, auditable, no data leaves the bank. *Rejected:* external LLM services (data residency and confidentiality).
 
 ### ADR-11 Retention by batched deletes, opt-in
-Small transactions (5,000 rows) so ingestion is not blocked; audit, incidents and accounts are never purged; disabled until the bank sets its retention periods.
+Small transactions (5,000 rows) so ingestion is not blocked; audit, incidents and accounts are never purged; disabled until an administrator sets the bank's retention periods on the Settings page.
+
+### ADR-12 Operational parameters in the database, not the environment file
+Thresholds and limits are read through `SettingsService` when they are used, from a catalogue (`settings/SettingsCatalog`) that also defines each parameter's type, range and default; the API, the page and the seeding all validate against it. Administrators tune the system without a root shell or a restart, and every change is attributable. Secrets and anything fixed at start-up (thread pools, scheduler cadences, directories, the cache TTL) deliberately stay in `application.yml`. The retention purge, whose cron expression is itself a setting, is registered as a `Trigger` instead of `@Scheduled` so a new schedule takes effect immediately. *Rejected:* a restart-only environment file (operations could not tune alert noise without a change request) and a free-form key/value table (nothing to validate against, and no way to render a page from it).
 
 ---
 
@@ -178,5 +186,5 @@ Details: [docs/GO_LIVE_RUNBOOK.md](docs/GO_LIVE_RUNBOOK.md), [docs/OPERATIONS.md
 - [ ] New output fields that can hold customer data pass through `PiiMasker`.
 - [ ] Schema changes are a new Flyway migration plus its H2 mirror; applied migrations are never edited.
 - [ ] Queries on `logs` use an index (check with `EXPLAIN` on MySQL).
-- [ ] New configuration has a safe production default and appears in the env file example.
+- [ ] A new operational parameter is added to `settings/SettingsCatalog` (type, range, default, group) and read through `SettingsService` where it is used — not captured in a constructor. Only host-level or start-up-fixed configuration goes into `application.yml` and the env file example, with a safe production default.
 - [ ] No secret, credential or customer data in code, tests, logs or documentation.

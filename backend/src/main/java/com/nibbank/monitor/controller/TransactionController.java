@@ -56,7 +56,7 @@ public class TransactionController {
         this.logEntryRepository = logEntryRepository;
     }
 
-    @Operation(summary = "List correlated transactions", description = "Paginated transactions with a status filter. Search: transaction-ID prefix, exact IPS message id or bank code, or a complete account/phone number (exact, audited). Names and partial numbers are not searchable.")
+    @Operation(summary = "List correlated transactions", description = "Paginated transactions with a status filter. Search matches any part of the transaction ID or IPS message id, an exact bank code, or any part of an account/phone number (audited). Names are not searchable.")
     @GetMapping
     public ResponseEntity<Map<String, Object>> getTransactions(
             @RequestParam(required = false) String status,

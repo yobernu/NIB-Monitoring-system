@@ -119,6 +119,26 @@ class FolderIngestionTest extends AbstractIntegrationTest {
     }
 
     @Test
+    @DisplayName("A file in the node's history folder is stored as history, whatever its entries' time stamps say")
+    void historyFolderDelivery() throws Exception {
+        String justNow = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
+            .format(java.time.LocalDateTime.now(clock));
+        write("nib-wso2-esb01/history/archive-2026-09.log",
+            "[" + justNow + "] [ERROR] [nib-wso2-esb01] [Med] <TransactionId>TX-H-1</TransactionId><Message>timeout</Message>\n");
+        watcher(1).scan(layout);
+
+        IngestionJob job = awaitFinal(only(Status.QUEUED, Status.RUNNING, Status.COMPLETED).getId());
+        assertEquals(Status.COMPLETED, job.getStatus());
+        assertEquals("nib-wso2-esb01", job.getServerName(), "the folder below the node does not change attribution");
+        assertFalse(job.isOnline(), "the operator put it in history/, so the job is an archive");
+        assertEquals(Set.of("TX-H-1"), storedTxIds());
+        assertTrue(logRepo.findAll().stream().noneMatch(LogEntry::getIsOnline),
+            "stored as history even though the entry is seconds old");
+        assertTrue(alertRepo.findAll().stream().noneMatch(a -> a.getRuleKey() != null && a.getRuleKey().startsWith("LOG:")),
+            "an archived failure must not page anyone");
+    }
+
+    @Test
     @DisplayName("Flat files are routed by node file-name patterns; a file no node claims is REJECTED, never defaulted")
     void flatFilesAndUnknownNodes() throws Exception {
         write("wso2carbon.log.2026-11-24", WSO2);

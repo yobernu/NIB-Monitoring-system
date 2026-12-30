@@ -1,0 +1,7 @@
+2026-10-01 10:00:00.100 | INFO | nib-superapp-srv01 | HealthCheckService | System heartbeat OK - Memory: 42% utilized | Status: 200
+2026-10-01 10:05:00.200 | WARN | nib-superapp-srv01 | RateLimiter | Rate limit threshold reached for subnet 196.188.12.0/24
+2026-10-01 10:15:30.100 | INFO | nib-superapp-srv01 | TransferService | TX-NIB-10001 | +251911223344 | 700012345678 | 2500.00 | Customer initiated interbank transfer to 700098765432
+2026-10-01 10:16:10.150 | INFO | nib-superapp-srv01 | TopupService | TX-NIB-10002 | +251922334455 | 700045678901 | 100.00 | EthioTelecom airtime topup request
+2026-10-01 10:17:00.050 | INFO | nib-superapp-srv01 | TransferService | TX-NIB-10003 | +251933445566 | 700055443322 | 50000.00 | Customer initiated high-value merchant payment
+2026-10-01 10:18:20.100 | INFO | nib-superapp-srv01 | InstantPaymentService | TX-NIB-10004 | +251944556677 | 700077889900 | 15000.00 | Customer initiated EthSwitch instant transfer
+2026-10-01 10:18:25.500 | ERROR | nib-superapp-srv01 | InstantPaymentService | TX-NIB-10004 | +251944556677 | 700077889900 | 15000.00 | Downstream gateway timeout reported by WSO2 ESB | DownstreamGatewayTimeoutException: WSO2 ESB timed out after 5000ms
