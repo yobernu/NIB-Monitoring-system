@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import App from '../App';
 import { authApi } from '../api/client';
@@ -57,13 +58,17 @@ vi.mock('../api/client', async (importOriginal) => {
         nodes: [{ name: 'nib-superapp-srv01', waitingFiles: 0, queued: 0, running: 0, retrying: 0, completed24h: 1, failed24h: 1, rejected24h: 0, duplicates24h: 0, silent: false }] }),
     },
     settingsApi: {
-      getSettings: ok({ total: 2, groups: [{ id: 'ALERT_RULES', label: 'Alert rules', description: 'Thresholds for the scheduled rules.',
+      // One everyday parameter, one commissioning value and one the administrator has put away, so the checks
+      // cover each of the page's three views.
+      getSettings: ok({ total: 3, hidden: ['alerts.rules.window-seconds'], groups: [{ id: 'ALERT_RULES', label: 'Alert rules', description: 'Thresholds for the scheduled rules.',
         settings: [
           { key: 'alerts.rules.burst-threshold', label: 'Error burst threshold', description: 'Errors per node before an alert.',
-            type: 'INTEGER', value: '5', defaultValue: '5', min: 1, max: 10000, unit: 'entries', updatedAt: null, updatedBy: null },
+            type: 'INTEGER', value: '5', defaultValue: '5', min: 1, max: 10000, unit: 'entries', common: true, hidden: false, updatedAt: null, updatedBy: null },
           { key: 'alerts.rules.enabled', label: 'Evaluate alert rules', description: 'Run the scheduled rules.',
-            type: 'BOOLEAN', value: 'true', defaultValue: 'true', min: null, max: null, unit: null, updatedAt: null, updatedBy: null }] }] }),
-      updateSettings: ok({}), resetSettings: ok({}),
+            type: 'BOOLEAN', value: 'true', defaultValue: 'true', min: null, max: null, unit: null, common: true, hidden: false, updatedAt: null, updatedBy: null },
+          { key: 'alerts.rules.window-seconds', label: 'Error burst window', description: 'The period the threshold is counted over.',
+            type: 'INTEGER', value: '60', defaultValue: '60', min: 10, max: 3600, unit: 'seconds', common: false, hidden: true, updatedAt: null, updatedBy: null }] }] }),
+      updateSettings: ok({}), resetSettings: ok({}), updateHidden: ok({}),
     },
     adminApi: { getRetention: ok({ enabled: true, logsDays: 180, tracesDays: 180, alertsDays: 365, archiveDays: 30, schedule: '0 30 2 * * *', neverPurged: ['pii_audit_logs'], archivesNeverPurged: ['failed/'], lastRun: null }), runRetention: ok({}) },
     chatApi: { query: ok({ reply: '' }) },
@@ -109,6 +114,14 @@ describe('accessibility (axe-core)', () => {
   ])('%s', async (path, text) => {
     visit(path, PERSONAS.admin);
     expect((await screen.findAllByText(text, {}, { timeout: 4000 })).length).toBeGreaterThan(0);
+    expect(await violations()).toEqual([]);
+  });
+
+  it('/settings — the Hidden view', async () => {
+    const user = userEvent.setup();
+    visit('/settings', PERSONAS.admin);
+    await user.click(await screen.findByRole('radio', { name: 'Hidden (1)' }));
+    expect(await screen.findByRole('button', { name: 'Show' })).toBeInTheDocument();
     expect(await violations()).toEqual([]);
   });
 

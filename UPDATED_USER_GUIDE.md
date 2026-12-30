@@ -150,6 +150,24 @@ How long data is kept (log entries, transactions, acknowledged alerts, archived 
 ### 5.7b Settings (Administrators)
 How the monitor behaves, in eight sections: **Alert rules** (when a burst, a slow transaction, a silent node or a stuck delivery raises an alert, and how often the same alert may repeat), **Alert e-mail** (whether alerts are e-mailed, automatically for CRITICAL ones, and to which addresses), **Transactions & nodes** (when a transaction is given up on and when a degraded node recovers by itself), **Ingestion** and **Folder watcher** (batch sizes, the upload queue, the free-space floor, when a delivered file counts as complete and how large it may be), **Logs & export** (how far totals are counted exactly, the search time-out, the export limit), **Sign-in & sessions** (how many failed sign-ins lock an account or an address, for how long, and how long a session lasts) and **Data retention** (switch it on, the periods and the nightly schedule).
 
+**Finding what you came for.** The page opens on **Common**: the parameters operations actually comes back to —
+alert thresholds and who is e-mailed, the transaction time-out, the free-space floor, the sign-in lockout, how
+long data is kept. The rest were chosen when the monitor was commissioned and are rarely touched again; they are
+under **All**, one click away, not hidden behind a search.
+
+**Making it yours.** Beside every parameter is an eye. Press it and the parameter leaves *your* page and waits
+under **Hidden** with its current value; **Show** puts it back, and **Show all** brings back everything at once.
+This is your own view and nothing more:
+
+* the parameter goes on working exactly as it is set — hiding changes no value and nothing the monitor does;
+* **no colleague loses a control.** What you hide is hidden from your page alone; another administrator signing
+  in sees their own page, whole;
+* it follows you to any workstation, because it is stored with your account rather than in the browser;
+* a parameter you are part-way through editing is put back to its saved value when you hide it, so a change you
+  can no longer see is never waiting in the next save. The page says so when that happens.
+
+To change something you have hidden, show it again first.
+
 Every value is checked against its allowed range as you type, and a saved change takes effect immediately — no
 restart. A few values are allowed but reach past this page, and those ask you to confirm before saving:
 

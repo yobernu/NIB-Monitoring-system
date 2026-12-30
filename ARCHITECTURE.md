@@ -72,6 +72,8 @@ Alerts for *live* ERROR and CRITICAL entries (one per node, service and level wh
 ### 2.4a Run-time configuration
 Operational parameters — alert thresholds, ingestion and watcher limits, log query bounds, the sign-in lockout, the session length and the retention policy — live in `app_settings` and are edited by administrators on the Settings page. `SettingsService` caches them and the services read them at the moment they are used, so a change applies to the next evaluation, request or ingestion chunk without a restart; every change is audited. The deployment configuration keeps only what belongs to the host: secrets, directories, ports, thread-pool sizes and scheduler cadences. See ADR-12.
 
+What the page *shows* is separate from what it configures, and neither narrowing changes a value or any behaviour: the catalogue marks the parameters operations revisits so the page can open on them (**Common**, the same for everyone, with **All** one click away), and `app_settings_hidden` records what each administrator has taken off their own page (**Hidden**), per administrator so that one person tidying up can never remove a control from a colleague.
+
 ### 2.5 Access control
 Stateless JWT (HS384) carries identity only. On every request the filter reloads the account, its roles and permissions and checks the token against the account's credential stamp, so disabling an account, changing roles or a password takes effect immediately and revokes old tokens.
 

@@ -1,13 +1,23 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import SettingsPage, { changedKeys, formatBytes, risksOf, validate, valuesOf } from './SettingsPage';
+import SettingsPage, {
+  VIEWS,
+  changedKeys,
+  formatBytes,
+  groupsForView,
+  hiddenKeysOf,
+  inView,
+  risksOf,
+  validate,
+  valuesOf,
+} from './SettingsPage';
 import { settingsApi } from '../api/client';
 import { renderWithProviders, PERSONAS } from '../test/utils';
 
 vi.mock('../api/client', async (importOriginal) => ({
   ...(await importOriginal()),
-  settingsApi: { getSettings: vi.fn(), updateSettings: vi.fn(), resetSettings: vi.fn() },
+  settingsApi: { getSettings: vi.fn(), updateSettings: vi.fn(), resetSettings: vi.fn(), updateHidden: vi.fn() },
 }));
 
 const setting = (extra) => ({
@@ -20,6 +30,8 @@ const setting = (extra) => ({
   min: 1,
   max: 10000,
   unit: 'entries',
+  common: true,
+  hidden: false,
   updatedAt: null,
   updatedBy: null,
   ...extra,
@@ -27,7 +39,8 @@ const setting = (extra) => ({
 
 const catalogue = (overrides = {}) => ({
   data: {
-    total: 3,
+    total: 4,
+    hidden: [],
     groups: [
       {
         id: 'ALERT_RULES',
@@ -36,6 +49,8 @@ const catalogue = (overrides = {}) => ({
         settings: [
           setting(),
           setting({ key: 'alerts.rules.enabled', label: 'Evaluate alert rules', type: 'BOOLEAN', value: 'true', defaultValue: 'true', min: null, max: null, unit: null }),
+          // A commissioning value: set once against the bank's hardware, so it waits under All.
+          setting({ key: 'alerts.rules.window-seconds', label: 'Error burst window', value: '60', defaultValue: '60', min: 10, max: 3600, unit: 'seconds', common: false }),
         ],
       },
       {
@@ -58,6 +73,7 @@ beforeEach(() => {
   settingsApi.getSettings.mockReset().mockResolvedValue(catalogue());
   settingsApi.updateSettings.mockReset();
   settingsApi.resetSettings.mockReset();
+  settingsApi.updateHidden.mockReset();
 });
 
 describe('SettingsPage', () => {
@@ -129,6 +145,158 @@ describe('SettingsPage', () => {
   });
 });
 
+describe('which settings the page shows', () => {
+  const hiddenCatalogue = () => {
+    const data = catalogue().data;
+    const groups = data.groups.map((g) => ({
+      ...g,
+      settings: g.settings.map((x) => (x.key === 'alerts.rules.burst-threshold' ? { ...x, hidden: true } : x)),
+    }));
+    return { data: { ...data, groups, hidden: ['alerts.rules.burst-threshold'] } };
+  };
+
+  it('opens on the common parameters, with the rest one click away under All', async () => {
+    const user = userEvent.setup();
+    render();
+    expect(await screen.findByLabelText('Error burst threshold')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Error burst window')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('radio', { name: 'All (4)' }));
+    expect(await screen.findByLabelText('Error burst window')).toBeInTheDocument();
+    expect(screen.getByLabelText('Error burst threshold')).toBeInTheDocument();
+  });
+
+  it('counts each view in its own tab', async () => {
+    render();
+    expect(await screen.findByRole('radio', { name: 'Common (3)' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'All (4)' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Hidden (0)' })).toBeInTheDocument();
+  });
+
+  it('hides a parameter from this administrator\'s page and says it still works', async () => {
+    const user = userEvent.setup();
+    settingsApi.updateHidden.mockResolvedValue(hiddenCatalogue());
+    render();
+
+    await user.click(await screen.findByRole('button', { name: 'Hide Error burst threshold' }));
+    await waitFor(() => expect(settingsApi.updateHidden).toHaveBeenCalledWith(['alerts.rules.burst-threshold']));
+    expect(await screen.findByText(/It keeps working as it is/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Error burst threshold')).not.toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Hidden (1)' })).toBeInTheDocument();
+  });
+
+  it('lists what was hidden and brings one back', async () => {
+    const user = userEvent.setup();
+    settingsApi.getSettings.mockResolvedValue(hiddenCatalogue());
+    settingsApi.updateHidden.mockResolvedValue(catalogue());
+    render();
+
+    await user.click(await screen.findByRole('radio', { name: 'Hidden (1)' }));
+    expect(await screen.findByText('Error burst threshold')).toBeInTheDocument();
+    // Hidden is a list to tidy, not a form: the value is shown but cannot be typed over.
+    expect(screen.queryByLabelText('Error burst threshold')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Show' }));
+    await waitFor(() => expect(settingsApi.updateHidden).toHaveBeenCalledWith([]));
+    expect(await screen.findByText(/back on your settings page/)).toBeInTheDocument();
+  });
+
+  it('shows everything again in one step', async () => {
+    const user = userEvent.setup();
+    settingsApi.getSettings.mockResolvedValue(hiddenCatalogue());
+    settingsApi.updateHidden.mockResolvedValue(catalogue());
+    render();
+
+    await user.click(await screen.findByRole('radio', { name: 'Hidden (1)' }));
+    await user.click(screen.getByRole('button', { name: 'Show all' }));
+    await waitFor(() => expect(settingsApi.updateHidden).toHaveBeenCalledWith([]));
+    expect(await screen.findByText(/Every parameter is on your settings page again/)).toBeInTheDocument();
+  });
+
+  it('drops the unsaved change on a parameter that is hidden, and keeps the others', async () => {
+    const user = userEvent.setup();
+    settingsApi.updateHidden.mockResolvedValue(hiddenCatalogue());
+    render();
+
+    const hiddenSoon = await screen.findByLabelText('Error burst threshold');
+    await user.clear(hiddenSoon);
+    await user.type(hiddenSoon, '99');
+    const kept = screen.getByLabelText('Recipients');
+    await user.clear(kept);
+    await user.type(kept, 'noc@nibbank.et');
+    expect(screen.getByText('2 unsaved changes. Nothing takes effect until you save.')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Hide Error burst threshold' }));
+    expect(await screen.findByText(/unsaved change was dropped/)).toBeInTheDocument();
+    // The edit in another group survived the round trip; the hidden one did not.
+    expect(screen.getByText('1 unsaved change. Nothing takes effect until you save.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Recipients (unsaved)')).toHaveValue('noc@nibbank.et');
+
+    settingsApi.updateSettings.mockResolvedValue({ data: { ...hiddenCatalogue().data, changed: ['alerts.email.to'] } });
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(settingsApi.updateSettings).toHaveBeenCalledWith({ 'alerts.email.to': 'noc@nibbank.et' }));
+  });
+
+  it('says so when a parameter could not be hidden, and leaves the page alone', async () => {
+    const user = userEvent.setup();
+    settingsApi.updateHidden.mockRejectedValue({ response: { data: { message: 'Database unavailable.' } } });
+    render();
+
+    await user.click(await screen.findByRole('button', { name: 'Hide Error burst threshold' }));
+    expect(await screen.findByText('Database unavailable.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Error burst threshold')).toBeInTheDocument();
+  });
+
+  it('offers the way back when every everyday parameter has been hidden', async () => {
+    const user = userEvent.setup();
+    const data = catalogue().data;
+    const groups = data.groups.map((g) => ({ ...g, settings: g.settings.map((x) => ({ ...x, hidden: x.common })) }));
+    settingsApi.getSettings.mockResolvedValue({ data: { ...data, groups } });
+    settingsApi.updateHidden.mockResolvedValue(catalogue());
+    render();
+
+    expect(await screen.findByText('You have hidden the everyday parameters')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Show all' }));
+    await waitFor(() => expect(settingsApi.updateHidden).toHaveBeenCalledWith([]));
+  });
+});
+
+describe('view helpers', () => {
+  const common = setting({ key: 'a', common: true, hidden: false });
+  const rare = setting({ key: 'b', common: false, hidden: false });
+  const put_away = setting({ key: 'c', common: true, hidden: true });
+
+  it('keeps a hidden setting out of Common and All, whatever else it is', () => {
+    expect(inView(common, VIEWS.COMMON)).toBe(true);
+    expect(inView(rare, VIEWS.COMMON)).toBe(false);
+    expect(inView(rare, VIEWS.ALL)).toBe(true);
+    expect(inView(put_away, VIEWS.COMMON)).toBe(false);
+    expect(inView(put_away, VIEWS.ALL)).toBe(false);
+    expect(inView(put_away, VIEWS.HIDDEN)).toBe(true);
+    expect(inView(common, VIEWS.HIDDEN)).toBe(false);
+  });
+
+  it('drops a group with nothing left to show in this view', () => {
+    const groups = [
+      { id: 'ONE', label: 'One', settings: [common, put_away] },
+      { id: 'TWO', label: 'Two', settings: [rare] },
+    ];
+    expect(groupsForView(groups, VIEWS.COMMON).map((g) => g.id)).toEqual(['ONE']);
+    expect(groupsForView(groups, VIEWS.COMMON)[0].settings.map((s) => s.key)).toEqual(['a']);
+    expect(groupsForView(groups, VIEWS.ALL).map((g) => g.id)).toEqual(['ONE', 'TWO']);
+    expect(groupsForView(groups, VIEWS.HIDDEN).map((g) => g.id)).toEqual(['ONE']);
+  });
+
+  it('reports the hidden set the way the API wants it back', () => {
+    expect(hiddenKeysOf([{ id: 'ONE', settings: [common, put_away, rare] }])).toEqual(['c']);
+  });
+
+  it('never counts a hidden setting as an unsaved change', () => {
+    const groups = [{ id: 'ONE', settings: [common, put_away] }];
+    expect(changedKeys(groups, { a: '9', c: '9' })).toEqual(['a']);
+  });
+});
+
 describe('settings form helpers', () => {
   const groups = catalogue().data.groups;
 
@@ -136,6 +304,7 @@ describe('settings form helpers', () => {
     expect(valuesOf(groups)).toEqual({
       'alerts.rules.burst-threshold': '5',
       'alerts.rules.enabled': 'true',
+      'alerts.rules.window-seconds': '60',
       'alerts.email.to': 'operations@nibbank.et',
     });
   });

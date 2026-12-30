@@ -113,6 +113,8 @@ Everything operational is configured **in the application**, under **Administrat
 
 They are stored in `app_settings`, validated against a catalogue of ranges, and seeded on the first start from the `NIB_*` variable each one used to have — so an existing environment file is honoured once, and the database owns the value afterwards.
 
+The page opens on **Common** — the seventeen parameters operations comes back to — with **All** beside it for the commissioning values. An administrator can also take individual parameters off their page with the eye beside each one and bring them back from **Hidden**; that is a view preference stored per administrator (`app_settings_hidden`), so it changes no value, nothing the monitor does, and no colleague's page.
+
 **Node metrics agent.** `deploy/node-metrics-agent.sh` runs on each monitored Linux node (cron, every minute) and pushes CPU / memory / disk utilisation to the console. Give each node its own service account holding `SERVERS_MANAGE`; configuration lives in `/etc/nib-monitor/agent.env` (root-only).
 
 Security behaviour in brief: every `/api/**` call needs a JWT and the matching permission; failed logins are rate-limited (5 per account / 15 min); passwords need 12+ characters with upper, lower, digit and symbol; customer PII is masked in every API response and only revealed through the audited unmask workflow (justification required, append-only `pii_audit_logs`, protected by MySQL triggers installed by migration V2).
@@ -132,6 +134,7 @@ The schema is owned by versioned migrations in `backend/src/main/resources/db/mi
 | `V6__log_channel_index` | Index behind the Logs page's channel filter (no change to stored data) |
 | `V7__log_channel_from_trace` | Gives every stored log line its transaction's entry-point channel (and none to lines without a transaction) |
 | `V8__log_online_from_live_window` | Re-classifies Online / History by how the entry arrived (live on arrival vs back-filled) |
+| `V9__settings_hidden_per_admin` | `app_settings_hidden`: the parameters each administrator has taken off their own Settings page (empty on upgrade; no value or behaviour changes) |
 
 * **New database:** all migrations run on first start.
 * **Existing database (created by an earlier release):** on first start it is *baselined* at V1, then V1.1 and V2 run. Back up first (`mysqldump`); V2 rebuilds the `logs` table to add the full-text index, which takes about a minute per million rows.

@@ -3,6 +3,8 @@ import {
   Archive,
   ArrowLeftRight,
   BellRing,
+  Eye,
+  EyeOff,
   FolderInput,
   FolderSearch,
   Mail,
@@ -21,10 +23,13 @@ import {
   Button,
   Card,
   CardHeader,
+  EmptyState,
   ErrorState,
   Field,
+  IconButton,
   Input,
   PageHeader,
+  SegmentedControl,
   Skeleton,
   Switch,
 } from '../components/ui';
@@ -44,6 +49,44 @@ const GROUP_ICONS = Object.freeze({
 const NUMERIC = new Set(['INTEGER', 'LONG']);
 
 const settingsOf = (groups) => (groups || []).flatMap((g) => g.settings || []);
+
+/**
+ * The three ways to look at the page.
+ *
+ * COMMON is where it opens: the parameters operations actually revisits, marked as such in the backend
+ * catalogue, so a page of 38 is a page of a dozen on an ordinary day. ALL is everything that is not hidden —
+ * the commissioning values are there, one click away, never behind a search. HIDDEN is what this administrator
+ * put away, and the only place it can be brought back from.
+ */
+export const VIEWS = Object.freeze({ COMMON: 'COMMON', ALL: 'ALL', HIDDEN: 'HIDDEN' });
+
+/** What each view is, in one line under the selector. */
+const VIEW_HINT = Object.freeze({
+  COMMON: 'The parameters operations comes back to. The rest were chosen when the monitor was commissioned — '
+    + 'they are under All, not behind a search.',
+  ALL: 'Every parameter you have not hidden. Hide one with the eye beside it: it goes on working exactly as it is.',
+  HIDDEN: 'Parameters you have put away. This is your own page — no colleague lost these controls — and showing '
+    + 'one again is the only way to edit it.',
+});
+
+/** Whether a setting belongs in a view. Hidden always wins: nothing hidden appears under Common or All. */
+export function inView(setting, view) {
+  if (view === VIEWS.HIDDEN) return !!setting.hidden;
+  if (setting.hidden) return false;
+  return view === VIEWS.ALL || !!setting.common;
+}
+
+/** The keys this administrator has hidden, as the API wants them back: the complete set. */
+export function hiddenKeysOf(groups) {
+  return settingsOf(groups).filter((s) => s.hidden).map((s) => s.key);
+}
+
+/** Groups holding only the settings that belong in this view; a group with none is dropped. */
+export function groupsForView(groups, view) {
+  return (groups || [])
+    .map((group) => ({ ...group, settings: (group.settings || []).filter((s) => inView(s, view)) }))
+    .filter((group) => group.settings.length > 0);
+}
 
 /** Current value of every setting, keyed by setting key — the form's state. */
 export function valuesOf(groups) {
@@ -167,25 +210,50 @@ export function risksOf(groups, values, context = {}) {
   return risks;
 }
 
-/** Keys whose value differs from what the server last sent. */
+/**
+ * Keys whose value differs from what the server last sent.
+ *
+ * A hidden setting is never one of them. It cannot be edited while it is hidden, and hiding one puts its value
+ * back to the stored one, so counting it here could only mean saving a change nobody can see on the page.
+ */
 export function changedKeys(groups, values) {
   return settingsOf(groups)
+    .filter((s) => !s.hidden)
     .filter((s) => (values[s.key] ?? '').trim() !== (s.value ?? '').trim())
     .map((s) => s.key);
 }
 
 const when = (v) => (v ? String(v).replace('T', ' ').slice(0, 16) : null);
 
-function SettingRow({ setting, value, error, warning, onChange }) {
-  const changed = (value ?? '').trim() !== (setting.value ?? '').trim();
+/** The sentence under a field: what it does, what it shipped as, and who last touched it. */
+function hintFor(setting) {
   const lastChange = when(setting.updatedAt);
-  const hint = [
+  return [
     setting.description,
     `Default ${setting.defaultValue}${setting.unit ? ` ${setting.unit}` : ''}.`,
     lastChange && setting.updatedBy && setting.updatedBy !== 'SYSTEM'
       ? `Changed by ${setting.updatedBy} on ${lastChange}.`
       : null,
   ].filter(Boolean).join(' ');
+}
+
+/** Puts one parameter away. Off this administrator's page only, and reversible from the Hidden view. */
+function HideButton({ setting, onHide, disabled }) {
+  return (
+    <IconButton
+      icon={EyeOff}
+      size="sm"
+      label={`Hide ${setting.label}`}
+      disabled={disabled}
+      className="shrink-0 text-subtle hover:text-fg"
+      onClick={() => onHide(setting)}
+    />
+  );
+}
+
+function SettingRow({ setting, value, error, warning, onChange, onHide, hiding }) {
+  const changed = (value ?? '').trim() !== (setting.value ?? '').trim();
+  const hint = hintFor(setting);
 
   if (setting.type === 'BOOLEAN') {
     return (
@@ -198,12 +266,14 @@ function SettingRow({ setting, value, error, warning, onChange }) {
           <p className="text-xs text-muted mt-0.5">{hint}</p>
           {warning && <p className="text-xs text-warning mt-1">{warning}</p>}
         </div>
-        <Switch
-          checked={value === 'true'}
-          onChange={(next) => onChange(setting.key, next ? 'true' : 'false')}
-          label={value === 'true' ? 'On' : 'Off'}
-          className="shrink-0"
-        />
+        <div className="flex items-center gap-1 shrink-0">
+          <Switch
+            checked={value === 'true'}
+            onChange={(next) => onChange(setting.key, next ? 'true' : 'false')}
+            label={value === 'true' ? 'On' : 'Off'}
+          />
+          {onHide && <HideButton setting={setting} onHide={onHide} disabled={hiding} />}
+        </div>
       </div>
     );
   }
@@ -227,11 +297,36 @@ function SettingRow({ setting, value, error, warning, onChange }) {
             onChange={(e) => onChange(setting.key, e.target.value)}
           />
           {setting.unit && <span className="text-xs text-muted whitespace-nowrap">{setting.unit}</span>}
+          {onHide && <HideButton setting={setting} onHide={onHide} disabled={hiding} />}
         </div>
         {warning && !error && <p className="text-xs text-warning mt-1">{warning}</p>}
         </>
       )}
     </Field>
+  );
+}
+
+/**
+ * One parameter in the Hidden view: what it is, what it is set to, and the way back.
+ *
+ * It is deliberately not editable here. Hiding something is saying "not mine to worry about"; the page takes
+ * that at face value and asks for it to be shown again before it can be changed, so a value can never be
+ * altered from a list an administrator is only skimming to tidy up.
+ */
+function HiddenRow({ setting, onShow, busy }) {
+  return (
+    <div className="flex items-start justify-between gap-4 py-3 border-b border-line last:border-0">
+      <div className="min-w-0">
+        <p className="text-sm font-medium text-fg">{setting.label}</p>
+        <p className="text-xs text-muted mt-0.5">
+          {setting.description} Currently <span className="font-medium text-fg">{setting.value}</span>
+          {setting.unit ? ` ${setting.unit}` : ''}.
+        </p>
+      </div>
+      <Button variant="secondary" size="sm" icon={Eye} className="shrink-0" disabled={busy} onClick={() => onShow(setting)}>
+        Show
+      </Button>
+    </div>
   );
 }
 
@@ -305,12 +400,36 @@ export default function SettingsPage() {
   const [resetting, setResetting] = useState(false);
   const [confirmingReset, setConfirmingReset] = useState(false);
   const [confirmingRisks, setConfirmingRisks] = useState(false);
+  const [view, setView] = useState(VIEWS.COMMON);
+  const [hidingBusy, setHidingBusy] = useState(false);
 
   const apply = useCallback((data) => {
     const next = data?.groups || [];
     setGroups(next);
     setContext(data?.context || {});
     setValues(valuesOf(next));
+  }, []);
+
+  /**
+   * Takes a fresh catalogue from the server without throwing away what is being typed.
+   *
+   * Hiding a parameter is a round trip that answers with the whole page, so the plain {@link apply} would reset
+   * every field to its stored value and quietly lose an edit in a group the administrator was not even looking
+   * at. Edits are kept; the keys in {@code revert} — the one just hidden — deliberately go back to the stored
+   * value, because a change nobody can see on the page must not be waiting in the next save.
+   */
+  const applyKeepingEdits = useCallback((data, revert = []) => {
+    const next = data?.groups || [];
+    setGroups(next);
+    setContext(data?.context || {});
+    setValues((current) => {
+      const stored = valuesOf(next);
+      const merged = { ...stored };
+      for (const key of Object.keys(stored)) {
+        if (key in current && !revert.includes(key)) merged[key] = current[key];
+      }
+      return merged;
+    });
   }, []);
 
   const load = useCallback(async () => {
@@ -330,14 +449,28 @@ export default function SettingsPage() {
     load();
   }, [load]);
 
+  // Only what can be seen can be wrong: a hidden parameter holds its stored value, which the server already
+  // accepted, so letting one block the Save button would be an error with nothing on screen to correct.
   const errors = useMemo(() => {
     const found = {};
     for (const setting of settingsOf(groups)) {
+      if (setting.hidden) continue;
       const problem = validate(setting, values[setting.key]);
       if (problem) found[setting.key] = problem;
     }
     return found;
   }, [groups, values]);
+
+  const hiddenKeys = useMemo(() => hiddenKeysOf(groups), [groups]);
+  const counts = useMemo(() => {
+    const all = settingsOf(groups);
+    return {
+      [VIEWS.COMMON]: all.filter((s) => inView(s, VIEWS.COMMON)).length,
+      [VIEWS.ALL]: all.filter((s) => inView(s, VIEWS.ALL)).length,
+      [VIEWS.HIDDEN]: all.filter((s) => s.hidden).length,
+    };
+  }, [groups]);
+  const shownGroups = useMemo(() => groupsForView(groups, view), [groups, view]);
 
   const changed = useMemo(() => changedKeys(groups, values), [groups, values]);
   const invalidCount = Object.keys(errors).length;
@@ -381,6 +514,47 @@ export default function SettingsPage() {
     }
   };
 
+  /**
+   * Stores the complete hidden set for this administrator. The server answers with the page as it now stands,
+   * so one round trip both saves the preference and refreshes what is on screen.
+   */
+  const saveHidden = async (keys, { revert = [], success, failure }) => {
+    setHidingBusy(true);
+    try {
+      const res = await settingsApi.updateHidden(keys);
+      applyKeepingEdits(res?.data, revert);
+      if (success) toast.success(success);
+    } catch (err) {
+      toast.error(getErrorMessage(err, failure));
+    } finally {
+      setHidingBusy(false);
+    }
+  };
+
+  const hide = (setting) => {
+    const losingAnEdit = changed.includes(setting.key);
+    return saveHidden([...hiddenKeys, setting.key], {
+      revert: [setting.key],
+      success: losingAnEdit
+        ? `${setting.label} is hidden, and its unsaved change was dropped. It is under Hidden, still set to ${setting.value}.`
+        : `${setting.label} is hidden. It keeps working as it is; bring it back under Hidden.`,
+      failure: `${setting.label} could not be hidden.`,
+    });
+  };
+
+  const show = (setting) => saveHidden(hiddenKeys.filter((key) => key !== setting.key), {
+    success: `${setting.label} is back on your settings page.`,
+    failure: `${setting.label} could not be shown again.`,
+  });
+
+  const showEverything = async () => {
+    await saveHidden([], {
+      success: 'Every parameter is on your settings page again.',
+      failure: 'The hidden parameters could not be shown again.',
+    });
+    setView(VIEWS.ALL);
+  };
+
   const restoreDefaults = async () => {
     setResetting(true);
     try {
@@ -414,7 +588,7 @@ export default function SettingsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Settings"
-        description="How this monitor behaves: alert thresholds, ingestion and watcher limits, log query bounds, sign-in lockout and the retention policy. A saved change applies immediately and is recorded in the security audit log. Database credentials, encryption keys and folder locations stay in the deployment configuration."
+        description="How this monitor behaves: alert thresholds, ingestion and watcher limits, log query bounds, sign-in lockout and the retention policy. A saved change applies immediately and is recorded in the security audit log. The page opens on the parameters operations revisits; All has every one of them, and anything you hide is hidden from your page alone. Database credentials, encryption keys and folder locations stay in the deployment configuration."
         actions={
           <>
             <Button variant="secondary" icon={RotateCcw} onClick={() => setConfirmingReset(true)} disabled={saving || resetting}>
@@ -445,24 +619,85 @@ export default function SettingsPage() {
         </Card>
       )}
 
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <SegmentedControl
+            label="Which settings to show"
+            value={view}
+            onChange={setView}
+            options={[
+              { value: VIEWS.COMMON, label: `Common (${counts[VIEWS.COMMON]})` },
+              { value: VIEWS.ALL, label: `All (${counts[VIEWS.ALL]})` },
+              { value: VIEWS.HIDDEN, label: `Hidden (${counts[VIEWS.HIDDEN]})` },
+            ]}
+          />
+          {view === VIEWS.HIDDEN && counts[VIEWS.HIDDEN] > 0 && (
+            <Button variant="secondary" size="sm" icon={Eye} disabled={hidingBusy} onClick={showEverything}>
+              Show all
+            </Button>
+          )}
+        </div>
+        <p className="text-xs text-muted max-w-xl">{VIEW_HINT[view]}</p>
+      </div>
+
       <form id="settings-form" onSubmit={submit} className="space-y-6">
-        {groups.map((group) => (
+        {shownGroups.map((group) => (
           <Card key={group.id}>
             <CardHeader title={group.label} description={group.description} icon={GROUP_ICONS[group.id] || SlidersHorizontal} />
-            <div className="grid gap-x-6 gap-y-4 md:grid-cols-2">
-              {group.settings.map((setting) => (
-                <SettingRow
-                  key={setting.key}
-                  setting={setting}
-                  value={values[setting.key]}
-                  error={errors[setting.key]}
-                  warning={warnings[setting.key]}
-                  onChange={update}
-                />
-              ))}
-            </div>
+            {view === VIEWS.HIDDEN ? (
+              <div>
+                {group.settings.map((setting) => (
+                  <HiddenRow key={setting.key} setting={setting} onShow={show} busy={hidingBusy} />
+                ))}
+              </div>
+            ) : (
+              <div className="grid gap-x-6 gap-y-4 md:grid-cols-2">
+                {group.settings.map((setting) => (
+                  <SettingRow
+                    key={setting.key}
+                    setting={setting}
+                    value={values[setting.key]}
+                    error={errors[setting.key]}
+                    warning={warnings[setting.key]}
+                    onChange={update}
+                    onHide={hide}
+                    hiding={hidingBusy}
+                  />
+                ))}
+              </div>
+            )}
           </Card>
         ))}
+
+        {!shownGroups.length && (
+          <Card>
+            {view === VIEWS.HIDDEN ? (
+              <EmptyState
+                icon={EyeOff}
+                title="Nothing is hidden"
+                description="Your settings page shows every parameter. Hide one with the eye beside it and it waits here until you want it back."
+              />
+            ) : counts[VIEWS.HIDDEN] > 0 ? (
+              <EmptyState
+                icon={Eye}
+                title={view === VIEWS.COMMON ? 'You have hidden the everyday parameters' : 'Every parameter is hidden'}
+                description="They are all still set and the monitor is still running on them — they are only off this page."
+                action={<Button variant="secondary" icon={Eye} disabled={hidingBusy} onClick={showEverything}>Show all</Button>}
+              />
+            ) : (
+              <EmptyState
+                icon={SlidersHorizontal}
+                title={view === VIEWS.COMMON ? 'Nothing is marked as everyday' : 'No parameters to show'}
+                description={view === VIEWS.COMMON
+                  ? 'This release marks none of these parameters as one operations revisits. All has every one of them.'
+                  : 'The catalogue came back empty, which should not happen. Reload the page, and report it if it persists.'}
+                action={view === VIEWS.COMMON
+                  ? <Button variant="secondary" onClick={() => setView(VIEWS.ALL)}>Show all settings</Button>
+                  : null}
+              />
+            )}
+          </Card>
+        )}
       </form>
 
       {confirmingRisks && (

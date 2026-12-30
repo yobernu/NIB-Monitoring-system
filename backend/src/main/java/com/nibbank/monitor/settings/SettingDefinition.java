@@ -22,9 +22,11 @@ import java.util.regex.Pattern;
  * @param min          lowest accepted number (INTEGER / LONG), or {@code null}
  * @param max          highest accepted number (INTEGER / LONG), or {@code null}
  * @param unit         unit shown next to the field ("minutes", "ms", "rows", …), or {@code null}
+ * @param common       shown in the settings page's <b>Common</b> view: a parameter operations actually tunes,
+ *                     as opposed to one that is set once at commissioning and then left alone
  */
 public record SettingDefinition(String key, SettingGroup group, String label, String description, SettingType type,
-                                String defaultValue, Long min, Long max, String unit) {
+                                String defaultValue, Long min, Long max, String unit, boolean common) {
 
     /** Longest value the {@code app_settings.setting_value} column takes. */
     public static final int MAX_VALUE_LENGTH = 500;
@@ -32,18 +34,30 @@ public record SettingDefinition(String key, SettingGroup group, String label, St
     private static final Pattern EMAIL = Pattern.compile("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
 
     public static SettingDefinition flag(String key, SettingGroup group, String label, String description, boolean defaultValue) {
-        return new SettingDefinition(key, group, label, description, SettingType.BOOLEAN, Boolean.toString(defaultValue), null, null, null);
+        return new SettingDefinition(key, group, label, description, SettingType.BOOLEAN, Boolean.toString(defaultValue), null, null, null, false);
     }
 
     public static SettingDefinition number(String key, SettingGroup group, String label, String description,
                                            long defaultValue, long min, long max, String unit) {
         SettingType type = defaultValue > Integer.MAX_VALUE || max > Integer.MAX_VALUE ? SettingType.LONG : SettingType.INTEGER;
-        return new SettingDefinition(key, group, label, description, type, Long.toString(defaultValue), min, max, unit);
+        return new SettingDefinition(key, group, label, description, type, Long.toString(defaultValue), min, max, unit, false);
     }
 
     public static SettingDefinition text(String key, SettingGroup group, String label, String description,
                                          SettingType type, String defaultValue) {
-        return new SettingDefinition(key, group, label, description, type, defaultValue, null, null, null);
+        return new SettingDefinition(key, group, label, description, type, defaultValue, null, null, null, false);
+    }
+
+    /**
+     * The same definition, marked as one of the parameters the settings page shows in its <b>Common</b> view.
+     * <p>
+     * "Common" is a property of the parameter, not of the person looking at it: it is the handful operations
+     * revisits — alert thresholds, who is e-mailed, how long data is kept — while the rest are commissioning
+     * values. An administrator who wants a different page hides what they do not want (per administrator,
+     * {@link com.nibbank.monitor.service.SettingVisibilityService}); this flag decides only what the page opens on.
+     */
+    public SettingDefinition asCommon() {
+        return new SettingDefinition(key, group, label, description, type, defaultValue, min, max, unit, true);
     }
 
     /** The configuration property this setting replaced; still read once, to seed an empty database. */
