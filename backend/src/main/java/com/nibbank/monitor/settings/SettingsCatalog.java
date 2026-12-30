@@ -5,6 +5,7 @@ import com.nibbank.monitor.exception.ApiException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static com.nibbank.monitor.settings.SettingDefinition.flag;
 import static com.nibbank.monitor.settings.SettingDefinition.number;
@@ -26,7 +27,7 @@ import static com.nibbank.monitor.settings.SettingKeys.*;
  */
 public final class SettingsCatalog {
 
-    private static final List<SettingDefinition> DEFINITIONS = List.of(
+    private static final List<SettingDefinition> DECLARED = List.of(
         // --- alert rules -------------------------------------------------------------------------
         flag(ALERT_RULES_ENABLED, SettingGroup.ALERT_RULES, "Evaluate alert rules",
             "Run the scheduled burst, latency, node-status, silence and delivery rules. Live ERROR and CRITICAL "
@@ -163,6 +164,40 @@ public final class SettingsCatalog {
     );
 
     /**
+     * The parameters the settings page opens on, in its <b>Common</b> view.
+     * <p>
+     * The test is whether operations comes back to it: an alert threshold that is tuned after a noisy week, who is
+     * e-mailed, how long data is kept, how hard the sign-in lockout bites. Everything outside this set is a
+     * commissioning value — chunk sizes, folder depth, gzip ratios, query time-outs — chosen once against the
+     * bank's hardware and then left alone, and is one click away under <b>All</b>.
+     * <p>
+     * This decides only where the page starts. An administrator who wants a shorter page still hides individual
+     * parameters, common ones included ({@link com.nibbank.monitor.service.SettingVisibilityService}).
+     */
+    private static final Set<String> COMMON = Set.of(
+        ALERT_RULES_ENABLED,
+        ALERTS_LIVE_WINDOW_MINUTES,
+        ALERT_RULES_BURST_THRESHOLD,
+        ALERT_RULES_LATENCY_THRESHOLD_MS,
+        ALERT_RULES_COOLDOWN_MINUTES,
+        ALERT_EMAIL_ENABLED,
+        ALERT_EMAIL_AUTO_CRITICAL,
+        ALERT_EMAIL_TO,
+        TRANSACTION_TIMEOUT_MINUTES,
+        NODE_RECOVERY_QUIET_MINUTES,
+        INGESTION_MIN_FREE_BYTES,
+        EXPORT_MAX_ROWS,
+        LOGIN_MAX_ATTEMPTS_PER_USER,
+        LOGIN_LOCK_MINUTES,
+        JWT_EXPIRATION_MS,
+        RETENTION_ENABLED,
+        RETENTION_LOGS_DAYS);
+
+    /** {@link #DECLARED} with the {@link #COMMON} ones marked, in the same order. */
+    private static final List<SettingDefinition> DEFINITIONS =
+        DECLARED.stream().map(d -> COMMON.contains(d.key()) ? d.asCommon() : d).toList();
+
+    /**
      * Environment variables earlier releases used for a few of these parameters, where the name does not follow
      * from the property. They are still read once, to seed an empty database, so an existing deployment's
      * environment file keeps its values on the upgrade.
@@ -210,6 +245,11 @@ public final class SettingsCatalog {
 
     public static boolean contains(String key) {
         return BY_KEY.containsKey(key);
+    }
+
+    /** Keys shown in the settings page's Common view. */
+    public static Set<String> commonKeys() {
+        return COMMON;
     }
 
     /** The environment variable an earlier release used for this setting, if it was not the property's own name. */

@@ -223,6 +223,12 @@ export const settingsApi = {
   updateSettings: (values) => api.put('/admin/settings', { values }),
   /** Restores every parameter to the value it shipped with. */
   resetSettings: () => api.post('/admin/settings/reset'),
+  /**
+   * keys: the complete set of parameters to keep off this administrator's own settings page — not a delta, so
+   * sending what the page is showing is always right. An empty list shows every parameter again. Nobody else's
+   * page changes and no value changes: a hidden parameter goes on being used exactly as before.
+   */
+  updateHidden: (keys) => api.put('/admin/settings/hidden', { keys }),
 };
 
 export const auditApi = {

@@ -71,6 +71,7 @@ The schema is owned by Flyway; Hibernate runs with `ddl-auto: validate` and refu
 | `V6__log_channel_index.sql` | `idx_log_channel_ts` on `logs (channel, timestamp)` for the Logs channel filter |
 | `V7__log_channel_from_trace.sql` | Backfills `logs.channel` with the transaction's entry-point channel and clears it on non-transactional lines (one row per stored transactional entry — the slow step of the upgrade) |
 | `V8__log_online_from_live_window.sql` | Re-classifies `logs.is_online` by the live-window rule, using `created_at` as the arrival time; rows already history keep it |
+| `V9__settings_hidden_per_admin.sql` | `app_settings_hidden`, the parameters each administrator has taken off their own Settings page (no data change; every administrator sees the whole page until they hide something) |
 
 Databases that pre-date Flyway are baselined at V1 (`baseline-on-migrate`) and receive V1.1 and V2. Every MySQL migration has a same-named H2 mirror (`MigrationParityTest`).
 
@@ -110,6 +111,8 @@ Indexes: `idx_log_ts_level_server (timestamp, log_level, server_name)`, `idx_log
 **`system_configs`** — `config_key` (unique), `encrypted_value` (AES-256-GCM), `description`, `is_secret`, `updated_by`, `updated_at`.
 
 **`app_settings`** (V5) — `setting_key` (unique, ≤ 120), `setting_value` (text, ≤ 500), `updated_by`, `updated_at`. The run-time configuration an administrator edits under **Settings**: alert thresholds, ingestion and watcher limits, log query bounds, sign-in lockout, session length and the retention policy. One row per key of `settings/SettingsCatalog`; nothing secret goes here (secrets stay encrypted in `system_configs`).
+
+**`app_settings_hidden`** (V9) — `username`, `setting_key`, `hidden_at`, unique on (`username`, `setting_key`). One row per parameter one administrator has taken off their own Settings page. A view preference only: the value is untouched, the services that read it are unaffected, and nobody else's page changes. `username` is text, not a foreign key — accounts are deleted softly, so there is nothing to cascade, and a row left by an account that is gone hides nothing from anyone.
 
 **`ingestion_jobs`** — `source` (UPLOAD/WATCHER), `status` (CLAIMING/QUEUED/RUNNING/RETRYING/COMPLETED/FAILED/REJECTED/DUPLICATE), `reason_code`, `file_name` (display only), `server_name` (null for unattributed files), `log_format`, `is_online`, `checksum_sha256` (content SHA-256), `spool_path` / `archive_path` (server paths, never exposed), `source_path` (relative to the watch folder), `total_bytes`, `processed_bytes` (exact byte offset of the last committed entry boundary), `lines_read`, `start_offset`, `prefix_length` / `prefix_sha256` (append detection), `ingested_count`, `filtered_count`, `skipped_count`, `redacted_count`, `future_dated_count`, `historical_error_count`, `attempts`, `next_retry_at`, `duplicate_of_job_id`, `extends_job_id`, `retry_of_job_id`, `error_message`, `created_by`, `created_at`, `started_at`, `finished_at`, `updated_at`.
 
@@ -338,6 +341,13 @@ Configuration comes from two places.
 | Logs & export | `logs.count-cap` (10000), `logs.query-timeout-ms` (10000), `export.max-rows` (10000) |
 | Sign-in & sessions | `security.login.max-attempts-per-user` (5) / `per-ip` (50), `window-minutes` (15), `lock-minutes` (15), `security.jwt.expiration-ms` (86400000 = 24 h) |
 | Data retention | `retention.enabled` (false), `logs-days` (180), `traces-days` (180), `alerts-days` (365), `archive-days` (30; never `failed/`), `batch-size` (5000), `cron` (`0 30 2 * * *`) |
+
+**What the page shows.** Thirty-eight parameters is a long page, and most of them are commissioning values. Two things narrow it, and neither changes a value or any behaviour:
+
+- **Common** — the view the page opens on: the seventeen parameters operations comes back to (alert thresholds and recipients, the transaction time-out and node recovery, the low-disk floor, the export limit, the sign-in lockout and session length, whether data is deleted and how long log entries are kept). It is a property of the parameter, marked in `settings/SettingsCatalog` (`COMMON`) and carried on each `SettingDTO` as `common`, so it is the same for everyone. **All** has every parameter, one click away — never behind a search.
+- **Hidden** — per administrator, stored in `app_settings_hidden` and carried as `hidden` on each `SettingDTO`. `PUT /api/admin/settings/hidden` takes `{"keys": [...]}`, the *complete* set rather than a delta, so the call is idempotent; an empty list shows everything again, and a key outside the catalogue is refused with 400 without storing anything. A hidden parameter is still listed by `GET /api/admin/settings` (the Hidden view has to be able to offer it back) but the page will not edit it until it is shown again, and hiding one puts any unsaved edit of it back to the stored value.
+
+Hiding is not `SETTING_CHANGED`: nothing about the running system changed, so it is an ordinary application log line, not a security-audit entry.
 
 Every value is validated against the catalogue (type and range) before it is stored, in the API and again in the page, so an unusable combination cannot be saved.
 

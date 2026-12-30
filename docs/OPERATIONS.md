@@ -63,6 +63,10 @@ Recommended alerts in the bank's monitoring system:
   `USER_UNLOCKED` and `LOGIN_LOCKOUTS_CLEARED` for the lockout actions. The in-app audit page covers PII access,
   not configuration, so a review of who loosened the sign-in lockout or shortened a retention period reads this
   file (or the SIEM copy of it).
+* **Taking a parameter off the Settings page is not a settings change** and is deliberately not here: it changes
+  no value and nothing the monitor does, and it narrows one administrator's own view of the page, never anyone
+  else's. It is an ordinary `nib-monitor.log` line (`Settings page visibility changed by=…`). A parameter that
+  someone has hidden still appears in `SETTING_CHANGED` the moment its value is changed.
 * The security-audit log is evidence. Ship it to the bank's SIEM or log archive and keep it per the bank's retention policy (at least as long as the 365-day local copy).
 * In the `dev` and `test` profiles logs go to the console only.
 
@@ -215,6 +219,11 @@ Schema rules: the schema changes only through Flyway migrations in `db/migration
 
 Rollback: restore the pre-upgrade backup and reinstall the previous JAR together. Migrations are not reversed in place.
 
+> **This release (V9):** `V9__settings_hidden_per_admin` adds the empty table behind the Settings page's
+> **Hidden** view. No data changes and nothing moves: every administrator still sees the whole page, which now
+> opens on **Common** with **All** beside it. Nothing to do, and nothing to tell the NOC beyond where the rest
+> of the parameters are.
+>
 > **This release (V8):** *Online* and *History* now mean how the entry arrived, not which code path stored it, so
 > `V8__log_online_from_live_window` re-classifies stored rows by the same rule (using each row's `created_at` as
 > its arrival time). Rows already marked history keep it. After the upgrade the Logs page's *Online* mode shows
@@ -248,6 +257,7 @@ Rollback: restore the pre-upgrade backup and reinstall the previous JAR together
 | E-mail never arrives | E-mail switched off in Settings → Alert e-mail, relay unreachable, STARTTLS refused | The alert shows the dispatch error; check the setting, the SMTP host variables and the firewall |
 | One user locked out | More failed attempts than Settings → Sign-in allows, inside the lockout window | Staff page: **Unlock** on their row — the password is unchanged. The lock also lapses on its own, the lockout duration after the last failure |
 | Nobody on one address can sign in | The per-address limit caught staff who share a gateway, or a spraying attempt | An administrator **who is already signed in** uses Staff → **Clear lockouts**; then raise *Failed sign-ins per address* in Settings. If no administrator holds a session, the lock must lapse — up to the lockout duration |
+| A parameter is missing from Settings | The page opens on **Common**, or that administrator hid it | Switch to **All**; if it is not there either, open **Hidden** and press **Show**. Hiding is per administrator, so a colleague's page is unaffected and no value ever changed |
 | `/actuator/health` DOWN right after a settings change | *Minimum free disk* was set above the space actually free, which marks ingestion unhealthy at once | Lower it in Settings → Ingestion; the page warns before saving such a value |
 | Everyone signed out | `NIB_JWT_SECRET` changed, or service restarted with a new secret | Expected; sign in again |
 | Client IP in the audit is `127.0.0.1` | `NIB_FORWARD_HEADERS_STRATEGY` not `native` | Set it and restart |
